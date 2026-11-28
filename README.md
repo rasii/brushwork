@@ -15,19 +15,27 @@ and when he's **talking**. Then you choose what to watch:
 | Painting + talking | painting, plus everything he says |
 | Fast-forward the rest | painting and talking at normal speed, everything else at 2–16× without sound |
 
-Tap anywhere on the timeline — including a hatched (skipped) part — to watch it; the app
+Tap anywhere on the timeline — including a dimmed (skipped) part — to watch it; the app
 goes back to skipping when that part ends. The eye button (or **W**) replays the part
 skipped just before what you're watching. **Time split** shows how the session's time
 divides between painting, palette and talking. Settings set how strict "painting" and
 "talking" are and the fast-forward speed.
 
-**Hiding the controls:** the button next to full screen (or **C**) gives the video the
-whole window. The controls float over its bottom edge and fade out after a few seconds of
-playing, and stay hidden when you pause. Move the mouse to the bottom edge, or tap or click
-there, to bring them back (a key does too).
+**The controls:** the video fills the window. The controls float over its bottom edge (and
+the video's name and the back button over the top left) and fade out after a few seconds;
+they stay hidden when you pause. Move the mouse to the bottom or top edge, or tap or click
+there, to bring them back (a key does too). The pill in the control bar picks what to watch
+and shows how long each mode runs; next to the time is how much is left from where you are.
+The **⋯** button holds Video effects, Time split, Settings, the keyboard shortcuts and the
+key to the timeline's tones. **Keep the controls showing** there (or **C**) puts them above
+and below the video instead.
 
-**Zoomed strip:** the upper timeline shows about six minutes around the playhead. Drag it
-like a tape (left goes forward, right goes back) to scrub; tap it to jump to that spot.
+**Timeline:** a thin line across the bottom: painting is the light tone, the palette and
+the rest darker, and parts skipped in this mode dimmed. It opens up when you point at it or
+touch it, and the **zoomed strip** appears above it, showing about six minutes around the
+playhead. Drag the strip like a tape (left goes forward, right goes back) to scrub; tap it
+to jump to that spot. It closes again a moment after you let go; **Keep the zoomed timeline
+showing** in the **⋯** menu leaves it up.
 
 **Jumping:** double-tap (or double-click) the right side of the video to jump forward 10 s,
 the left side to jump back; each further quick tap adds another 10 s.
@@ -79,7 +87,10 @@ Analysing a 3-hour session takes about 15 minutes; prepping about 20 (they run t
 
 1. Put your video folders in `helper/config.json` (copy `config.example.json`).
 2. Double-click **Brushwork Helper.bat**. It opens the viewer at http://127.0.0.1:8777/ and
-   lists your videos. Opening one that hasn't been analysed and prepped asks first, then
+   lists your videos, one card per folder (painting) with its sessions underneath. The card's
+   picture is the folder's finished painting if an image there is named so ("final",
+   "finished", "FNL"), else its reference photo, else its first image; names are shown tidied
+   (without the folder's name repeated, "(1080p)" and the like). Opening one that hasn't been analysed and prepped asks first, then
    starts both (or **Just watch** plays it as it is); the video plays straight away, and the skipping modes switch on as the analysis
    catches up (it works front to back, the first hour is ready in about 5 minutes). When
    the prepped copy is ready the viewer switches to it without interrupting.
@@ -106,8 +117,8 @@ add `"network": false` to `helper/config.json`.
 **Picking up where you left off:** the helper remembers where you were in each video (in
 `helper/positions.json`), so stop on the PC and the iPad starts from there, and the other way
 round. Whichever device moved last wins; a video left paused on one device moves to the newer
-place when you come back to it. **Continue watching**, at the top of the list, shows the three
-videos you watched most recently on any device, and each video in the list shows where you were. This works for every copy of the app that reaches the helper
+place when you come back to it. The **Continue watching** card at the top of the list is the
+video you watched most recently on any device, and each session's row shows how far through it you are. This works for every copy of the app that reaches the helper
 (not the home-screen app below, which Safari doesn't let talk to it).
 
 **Copying the files over:**
@@ -148,7 +159,7 @@ strict "painting" is takes effect at once without re-analysing.
 | File | What it does |
 | --- | --- |
 | `index.html` | Page markup: the library, the player, settings and time-split sheets |
-| `app.css` | Styles (Comp-Art's dark palette) |
+| `app.css` | Styles (neutral greys, so nothing tints the video's colours) |
 | `app.js` | The app: library, opening files or helper videos, playback with skipping / fast-forward / peeking, timelines, settings |
 | `analysis.js` | Turns an analysis file into per-second categories, talking, and each mode's list of kept time ranges |
 | `images.js` | Reference / finished images: the zoomable floating window and full-screen view |

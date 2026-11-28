@@ -7,6 +7,7 @@
   var HELPER_PORT = 8777;
   var MODES = ["all", "paint", "talk", "fast"];
   var MODE_NAMES = { all: "Everything", paint: "Painting", talk: "Painting + talking", fast: "Fast-forward the rest" };
+  var MODE_SHORT = { all: "Everything", paint: "Painting", talk: "Painting + talking", fast: "Fast-forward" };
 
   var state = {
     helper: null,          // base URL of the PC helper, "" when it serves this page, null if none
@@ -43,6 +44,24 @@
   }
   function stemOf(name){ return name.replace(/\.[^.]+$/, "").replace(/\s*\(prepped\)$/i, "").replace(/\.brushwork$/i, ""); }
   function sessionKey(name, duration){ return stemOf(name).toLowerCase() + "|" + Math.floor(duration / 5); }
+  // A video's name as shown: without the folder's name repeated in front, download leftovers
+  // ("(1080p)", "-002", "_") or shouting. The file itself keeps its name.
+  function niceName(name, folder){
+    var full = stemOf(name).replace(/_/g, " ").replace(/\([^)]*\)/g, " ").replace(/\s\u00B7\s.*$/, "")
+      .replace(/\s+/g, " ").trim().replace(/-\d{3}$/, "");
+    var b = (folder || "").split(" "), head = b.slice(0, 2).join(" ").toLowerCase();
+    // "... - <the folder's name> - ..." at the end says nothing new: keep what comes before it
+    var segs = full.split(/\s+[-—–]\s+/);
+    for(var i = 1; i < segs.length; i++) if(head && segs[i].toLowerCase().indexOf(head) === 0){ full = segs.slice(0, i).join(" - "); break; }
+    var a = full.split(" "), n = 0;
+    while(n < a.length - 1 && n < b.length && a[n].toLowerCase() === b[n].toLowerCase()) n++;
+    var s = a.slice(n).join(" ").replace(/^[\s\-\u2014\u2013:]+/, "").replace(/\s+video$/i, "").trim() || full || stemOf(name);
+    var letters = s.replace(/[^a-z]/gi, ""), caps = s.replace(/[^A-Z]/g, "");
+    if(letters.length > 8 && caps.length > letters.length * 0.6) s = s.toLowerCase();
+    s = s.replace(/^(PART|SESSION|LESSON)\b/, function(w){ return w.charAt(0) + w.slice(1).toLowerCase(); });
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
+  function folderName(v){ return v.folder.replace(/\\/g, "/").split("/").pop(); }
   function esc(s){ return String(s).replace(/[&<>"]/g, function(c){ return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
 
   var toastTimer = 0;
@@ -129,10 +148,9 @@
     BWImages.close();
     state.session = null; state.A = null; state.D = null; state.peek = null;
     $("player").hidden = true; $("library").hidden = false;
-    $("backBtn").hidden = true; $("statsBtn").hidden = true; $("settingsBtn").hidden = true; $("pictureBtn").hidden = true;
     $("pictureModal").classList.remove("show");
-    $("title").textContent = "Brushwork"; $("subtitle").textContent = "";
-    document.body.classList.remove("fs");
+    closeMenus();
+    document.body.classList.remove("fs", "in-player");
     renderLibrary();
   }
 
@@ -142,29 +160,45 @@
     $("helperPill").classList.toggle("on", state.helper !== null);
     $("noHelperHint").hidden = state.helper !== null || /iPad|iPhone/.test(navigator.userAgent) || navigator.maxTouchPoints > 1;
     renderRecent();
+    // with the helper, the list is the way in; opening a file from this device is the small button
+    $("openBox").hidden = state.helper !== null; $("openBtnSmall").hidden = state.helper === null;
     if(state.helper === null){ $("helperSection").hidden = true; $("continueSection").hidden = true; return; }
     fetchJSON(helperURL("/api/library")).then(function(lib){
       $("helperSection").hidden = false;
-      var box = $("helperList"); box.innerHTML = "";
-      if(!lib.folders.length){
-        box.innerHTML = '<p class="hint">No video folders set yet — add them to <b>helper/config.json</b>.</p>';
-        return;
-      }
-      renderContinue(lib.videos);
-      var lastFolder = null;
-      lib.videos.forEach(function(v){
-        if(v.folder !== lastFolder){
-          lastFolder = v.folder;
-          var f = document.createElement("div"); f.className = "folder"; f.textContent = v.folder.replace(/\\/g, "/").split("/").slice(-2).join(" / ");
-          box.appendChild(f);
+      var sig = JSON.stringify(lib), box = $("helperList");
+      if(sig !== renderLibrary.sig){        // redraw only when something changed (it refreshes while processing)
+        renderLibrary.sig = sig;
+        box.innerHTML = "";
+        if(!lib.folders.length){
+          box.innerHTML = '<p class="hint">No video folders set yet — add them to <b>helper/config.json</b>.</p>';
+          return;
         }
-        var row = document.createElement("div"); row.className = "item";
-        row.innerHTML = '<span class="name"></span><span class="meta"></span>';
-        row.querySelector(".name").textContent = v.name;
-        row.querySelector(".meta").innerHTML = (v.last && v.last.pos > 1 ? '<span class="pos">at ' + fmt(v.last.pos) + '</span>' : "") + badges(v);
-        row.addEventListener("click", function(){ openHelperVideo(v); });
-        box.appendChild(row);
-      });
+        renderContinue(lib.videos);
+        // one card per painting (folder): its picture, then its sessions
+        var card = null, lastFolder = null;
+        lib.videos.forEach(function(v){
+          if(v.folder !== lastFolder){
+            lastFolder = v.folder;
+            card = document.createElement("div"); card.className = "card";
+            if(v.cover){
+              var im = document.createElement("img"); im.className = "card-img"; im.alt = ""; im.loading = "lazy";
+              im.src = helperURL("/thumb?id=" + v.id);
+              im.onerror = function(){ this.remove(); };
+              card.appendChild(im);
+            }
+            var h = document.createElement("h3"); h.textContent = folderName(v); card.appendChild(h);
+            box.appendChild(card);
+          }
+          var row = document.createElement("div"); row.className = "srow"; row.title = v.name;
+          row.innerHTML = '<span class="name"></span><span class="meta"></span><i class="prog"></i>';
+          row.querySelector(".name").textContent = niceName(v.name, folderName(v));
+          var st = rowStatus(v);
+          row.querySelector(".meta").textContent = st.text; row.querySelector(".meta").classList.toggle("run", !!st.run);
+          row.querySelector(".prog").style.width = Math.round(st.frac * 100) + "%";
+          row.addEventListener("click", function(){ openHelperVideo(v); });
+          card.appendChild(row);
+        });
+      }
       // keep refreshing while anything is being processed
       if(lib.videos.some(function(v){ return v.job && (run(v.job.analyze) || run(v.job.prep) || v.job.queued); })){
         clearTimeout(renderLibrary.t);
@@ -174,23 +208,39 @@
   }
 
   // the videos you watched most recently, on any device (the helper keeps where you were)
+  function durOf(v){ return v.dur || (v.last && v.last.dur) || 0; }
+  function watched(v){ var d = durOf(v); return !!(v.last && d && v.last.pos > d - 60); }
   function renderContinue(videos){
-    var list = videos.filter(function(v){
-      var l = v.last;
-      return l && l.pos > 1 && !(l.dur && l.pos > l.dur - 60);     // not ones watched to the end
-    }).sort(function(a, b){ return b.last.at - a.last.at; }).slice(0, 3);
-    $("continueSection").hidden = !list.length;
-    var box = $("continueList"); box.innerHTML = "";
-    list.forEach(function(v){
-      var row = document.createElement("div"); row.className = "item";
-      row.innerHTML = '<span class="name"><span class="where"></span></span><span class="meta"><span class="pos"></span></span>';
-      var folder = v.folder.replace(/\\/g, "/").split("/").pop();
-      row.querySelector(".name").insertBefore(document.createTextNode(stemOf(v.name)), row.querySelector(".where"));
-      row.querySelector(".where").textContent = folder;
-      row.querySelector(".pos").textContent = "at " + fmt(v.last.pos) + (v.last.dur ? " of " + fmt(v.last.dur) : "") + " · " + ago(v.last.at);
-      row.addEventListener("click", function(){ openHelperVideo(v); });
-      box.appendChild(row);
-    });
+    var v = videos.filter(function(v){ return v.last && v.last.pos > 1 && !watched(v); })     // not ones watched to the end
+                  .sort(function(a, b){ return b.last.at - a.last.at; })[0];
+    var box = $("continueSection");
+    box.hidden = !v; box.innerHTML = "";
+    if(!v) return;
+    var d = durOf(v), card = document.createElement("div"); card.className = "hero";
+    card.innerHTML = (v.cover ? '<img class="hero-img" alt="">' : "") +
+      '<div class="hero-body"><span class="eyebrow">Continue watching</span><h2></h2><span class="hero-sub"></span>' +
+      '<div class="bar"><i></i></div><span class="hero-pos"></span></div>' +
+      '<span class="hero-play" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 4v16l13-8z"/></svg></span>';
+    if(v.cover){ card.querySelector("img").src = helperURL("/thumb?id=" + v.id); card.querySelector("img").onerror = function(){ this.remove(); }; }
+    card.querySelector("h2").textContent = folderName(v);
+    card.querySelector(".hero-sub").textContent = niceName(v.name, folderName(v));
+    card.querySelector(".bar i").style.width = (d ? Math.min(100, v.last.pos / d * 100) : 0) + "%";
+    card.querySelector(".hero-pos").textContent = "At " + fmt(v.last.pos) + (d ? " of " + fmt(d) : "") + " · " + ago(v.last.at);
+    card.addEventListener("click", function(){ openHelperVideo(v); });
+    box.appendChild(card);
+  }
+  // what a session's row says on the right, and how far through it you are
+  function rowStatus(v){
+    var j = v.job, d = durOf(v), frac = v.last && d ? Math.min(1, v.last.pos / d) : 0;
+    if(j && run(j.analyze)) return { text: "Analysing " + Math.round(j.analyze.progress * 100) + "%", run: true, frac: frac };
+    if(j && run(j.prep)) return { text: "Prepping" + (j.prep.progress ? " " + Math.round(j.prep.progress * 100) + "%" : "…"), run: true, frac: frac };
+    if(j && j.queued) return { text: "Queued", run: true, frac: frac };
+    if(v.analysis === "none") return { text: "Not processed", frac: frac };
+    if(v.analysis === "partial") return { text: "Partly analysed", frac: frac };
+    if(!v.prepped) return { text: "No prepped copy", frac: frac };
+    if(watched(v)) return { text: "Watched", frac: 1 };
+    if(v.last && v.last.pos > 1) return { text: fmt(v.last.pos) + " / " + fmt(d), frac: frac };
+    return { text: d ? fmt(d) : "", frac: 0 };
   }
   function ago(t){
     var m = Math.round((Date.now() - t) / 60000);
@@ -259,12 +309,14 @@
       return fetchJSON(helperURL("/api/analysis?id=" + v.id)).catch(function(){ return null; });
     }).then(function(A){
       state.prepped = v.prepped;
-      openPlayer({ source: "helper", id: v.id, name: v.name }, helperURL("/video?id=" + v.id + "&v=best"), A);
+      openPlayer({ source: "helper", id: v.id, name: v.name, folder: folderName(v), nice: niceName(v.name, folderName(v)) },
+                 helperURL("/video?id=" + v.id + "&v=best"), A);
       if(needs) startPoll();
     });
   }
 
   $("openBtn").addEventListener("click", function(){ state.pendingName = null; $("fileInput").click(); });
+  $("openBtnSmall").addEventListener("click", function(){ state.pendingName = null; $("fileInput").click(); });
   $("fileInput").addEventListener("change", function(){
     var files = Array.prototype.slice.call(this.files || []);
     this.value = "";
@@ -303,9 +355,9 @@
   function openPlayer(sess, src, A){
     state.session = sess; state.A = A; state.peek = null; state.rateCap = null; state.ffCap = null;
     $("library").hidden = true; $("player").hidden = false;
-    $("backBtn").hidden = false; $("statsBtn").hidden = false; $("settingsBtn").hidden = false; $("pictureBtn").hidden = false;
-    $("title").textContent = stemOf(sess.name);
-    $("subtitle").textContent = sess.source === "helper" ? "" : "";
+    document.body.classList.add("in-player");
+    $("pTitle").textContent = sess.nice || stemOf(sess.name);
+    $("pSub").textContent = sess.folder || "";
     setCors(video, src);
     video.src = src;
     video.muted = state.userMuted;
@@ -339,6 +391,7 @@
     });
     updateModeButtons();
     resize();
+    showUI();
   }
 
   function rederive(){
@@ -346,6 +399,7 @@
     state.D = BW.derive(state.A, state.settings);
     drawBase();
     updateKept();
+    updateModeButtons();
     if(!$("statsModal").classList.contains("show")) return;
     renderStats();
   }
@@ -612,49 +666,54 @@
     toast(MODE_NAMES[m]);
   }
   function updateModeButtons(){
+    var D = state.D;
     document.querySelectorAll(".modes button").forEach(function(b){
-      b.setAttribute("aria-checked", b.dataset.mode === state.mode ? "true" : "false");
+      var m = b.dataset.mode;
+      b.setAttribute("aria-checked", m === state.mode ? "true" : "false");
+      b.querySelector(".mn").textContent = MODE_NAMES[m] + (m === "fast" ? " (" + state.settings.fastRate + "×)" : "");
+      b.querySelector(".ml").textContent = D ? fmtLong(m === "all" ? D.stats.duration : D.stats.kept[m]) : "";   // how long it runs
     });
+    $("modeName").textContent = MODE_SHORT[state.mode];
     $("skippedBtn").hidden = state.mode === "all";
-    var fb = document.querySelector('.modes button[data-mode="fast"]');
-    fb.textContent = "Fast-forward the rest (" + state.settings.fastRate + "×)";
   }
   document.querySelectorAll(".modes button").forEach(function(b){
     b.addEventListener("click", function(){ setMode(b.dataset.mode); });
   });
 
+  // next to the time: how long is left to watch from here, in this mode at this speed
+  var left = { key: "" };
   function updateTime(){
-    $("timeText").textContent = fmt(video.currentTime) + " / " + fmt(video.duration);
-  }
-  function updateKept(){
-    var D = state.D; if(!D) return;
-    var k = D.stats.kept[state.mode];
-    var txt = state.mode === "all" ? "Full length " + fmtLong(D.stats.duration)
-      : "Watching " + fmtLong(k) + " of " + fmtLong(D.stats.duration);
-    var sp = state.settings.speed;
-    if(sp !== 1) txt += " \u00B7 " + fmtLong((state.mode === "all" ? D.stats.duration : k) / sp) + " at " + sp + "\u00D7";
-    if(D.until < D.stats.duration - 1) txt += " · analysed up to " + fmt(D.until);
+    var t = video.currentTime;
+    $("timeText").textContent = fmt(t) + " / " + fmt(video.duration);
+    var D = state.D, s = state.settings; if(!D) return;
+    var key = [Math.floor(t / 5), state.mode, s.speed, s.fastRate, D.until].join("|");
+    if(key === left.key) return;
+    left.key = key;
+    var dur = D.stats.duration, rest = Math.max(0, dur - t), secs = rest / s.speed, K = keepList();
+    if(state.mode !== "all" && K){
+      var kept = 0;
+      for(var i = K.length - 1; i >= 0 && K[i][1] > t; i--) kept += K[i][1] - Math.max(K[i][0], t);
+      secs = kept / s.speed + (state.mode === "fast" ? (rest - kept) / s.fastRate : 0);
+    }
+    var txt = fmtLong(secs) + (state.mode === "paint" ? " of painting left" : " left");
+    if(D.until < dur - 1) txt += " · analysed up to " + fmt(D.until);
     $("keptText").textContent = txt;
   }
+  function updateKept(){ left.key = ""; updateTime(); }
 
   // ------------------------------------------------------------------ timelines
   var COLORS = {};
   function readColors(){
     var cs = getComputedStyle(document.documentElement);
     ["paint", "palette", "idle", "off", "pending", "talk"].forEach(function(k){ COLORS[k] = cs.getPropertyValue("--c-" + k).trim(); });
+    COLORS.accent = cs.getPropertyValue("--sienna").trim();
   }
   var CAT_COLOR = function(c){ return [COLORS.paint, COLORS.palette, COLORS.idle, COLORS.off, COLORS.pending][c]; };
   var baseCanvas = document.createElement("canvas");
   var hatch = null;
 
-  function makeHatch(ctx){
-    var p = document.createElement("canvas"); p.width = p.height = 8;
-    var g = p.getContext("2d");
-    g.fillStyle = "rgba(0,0,0,0.55)"; g.fillRect(0, 0, 8, 8);
-    g.strokeStyle = "rgba(255,255,255,0.10)"; g.lineWidth = 2;
-    g.beginPath(); g.moveTo(-2, 10); g.lineTo(10, -2); g.stroke();
-    return ctx.createPattern(p, "repeat");
-  }
+  // skipped parts are simply dimmed
+  function makeHatch(ctx){ return "rgba(18,18,18,0.74)"; }
 
   function sizeCanvas(c){
     var r = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
@@ -712,32 +771,70 @@
     paintRange(baseCanvas.getContext("2d"), c.width, c.height, 0, dur, dpr);
   }
 
+  // The whole-video timeline rests as a thin line and opens to its full height while it's
+  // being used (hovered, touched, or the zoomed strip is showing).
+  var tlOpen = 0;
   function drawFrame(){
     var c = $("timeline"), ctx = c.getContext("2d"), dpr = window.devicePixelRatio || 1;
     var dur = state.D ? state.D.stats.duration : (video.duration || 1);
-    var t = video.currentTime;
-    ctx.drawImage(baseCanvas, 0, 0);
-    // zoom window marker
-    var zw = zoomWindow(), x0 = zw[0] / dur * c.width, x1 = zw[1] / dur * c.width;
-    ctx.strokeStyle = "rgba(237,230,217,0.55)"; ctx.lineWidth = dpr;
-    ctx.strokeRect(x0 + 0.5, 0.5, Math.max(2, x1 - x0) - 1, c.height - 1);
-    var x = t / dur * c.width;
-    ctx.fillStyle = "#fff"; ctx.fillRect(Math.round(x - dpr), 0, Math.max(2, Math.round(2 * dpr)), c.height);
+    var t = video.currentTime, zoomOn = zoomShown(), accent = COLORS.accent || "#fff";
+    tlOpen += ((zoomOn ? 1 : 0) - tlOpen) * 0.3;
+    if(Math.abs((zoomOn ? 1 : 0) - tlOpen) < 0.02) tlOpen = zoomOn ? 1 : 0;
+    var thin = Math.round(5 * dpr), bh = Math.round(thin + (c.height - thin) * tlOpen), y = Math.round((c.height - bh) / 2);
+    ctx.clearRect(0, 0, c.width, c.height);
+    if(baseCanvas.width && baseCanvas.height) ctx.drawImage(baseCanvas, 0, 0, baseCanvas.width, baseCanvas.height, 0, y, c.width, bh);
+    var zw = zoomWindow();
+    if(zoomOn){      // the part the zoomed strip shows
+      var x0 = zw[0] / dur * c.width, x1 = zw[1] / dur * c.width;
+      ctx.strokeStyle = "rgba(236,235,232,0.6)"; ctx.lineWidth = dpr;
+      ctx.strokeRect(x0 + 0.5, y + 0.5, Math.max(2, x1 - x0) - 1, bh - 1);
+    }
+    var x = t / dur * c.width, pw = Math.max(2, Math.round(2 * dpr)), ph = Math.min(c.height, bh + Math.round(8 * dpr));
+    ctx.fillStyle = accent; ctx.fillRect(Math.round(x - pw / 2), Math.round((c.height - ph) / 2), pw, ph);
+    if(!zoomOn) return;
 
     // zoomed strip around the playhead
     var z = $("zoomline"), zd = sizeCanvas(z), zc = z.getContext("2d");
     paintRange(zc, z.width, z.height, zw[0], zw[1], zd);
     var spp = (zw[1] - zw[0]) / z.width;
-    zc.fillStyle = "rgba(237,230,217,0.75)"; zc.font = Math.round(10 * zd) + "px -apple-system, Segoe UI, sans-serif";
+    zc.fillStyle = "rgba(18,18,18,0.9)"; zc.font = "600 " + Math.round(10 * zd) + "px -apple-system, Segoe UI, sans-serif";
     zc.textBaseline = "top";
     for(var m = Math.ceil(zw[0] / 60) * 60; m < zw[1]; m += 60){
       var mx = (m - zw[0]) / spp;
-      zc.fillRect(Math.round(mx), 0, Math.max(1, zd), Math.round(5 * zd));
-      zc.fillText(fmt(m), Math.round(mx + 3 * zd), Math.round(2 * zd));
+      var lab = fmt(m), lw = zc.measureText(lab).width;
+      zc.fillStyle = "rgba(18,18,18,0.72)"; zc.fillRect(Math.round(mx), 0, Math.round(lw + 7 * zd), Math.round(14 * zd));
+      zc.fillStyle = "rgba(236,235,232,0.9)"; zc.fillText(lab, Math.round(mx + 4 * zd), Math.round(2 * zd));
     }
     var px = (t - zw[0]) / spp;
-    zc.fillStyle = "#fff"; zc.fillRect(Math.round(px - zd), 0, Math.max(2, Math.round(2 * zd)), z.height);
+    zc.fillStyle = accent; zc.fillRect(Math.round(px - zd), 0, Math.max(2, Math.round(2 * zd)), z.height);
   }
+
+  // The zoomed strip shows while the timeline is in use: under the mouse, being touched, and
+  // for a moment after. "Keep the zoomed timeline showing" in the menu leaves it up.
+  var zoomUI = { timer: null, down: false, mouse: false };
+  function zoomShown(){ var c = $("dock").classList; return c.contains("zoom") || c.contains("zoom-pin"); }
+  function showZoom(ms){
+    $("dock").classList.add("zoom"); document.body.classList.add("zooming");
+    clearTimeout(zoomUI.timer); zoomUI.timer = setTimeout(hideZoom, ms || 2500);
+  }
+  function hideZoom(){
+    var over = zoomUI.mouse && ($("timeline").matches(":hover") || $("zoomWrap").matches(":hover"));
+    if(zoomUI.down || over){ zoomUI.timer = setTimeout(hideZoom, 500); return; }
+    $("dock").classList.remove("zoom"); document.body.classList.remove("zooming");
+  }
+  function setZoomPin(on){
+    $("dock").classList.toggle("zoom-pin", on);
+    $("zoomPinBtn").setAttribute("aria-checked", on ? "true" : "false");
+    Store.set("zoomPin", on);
+    setTimeout(function(){ resize(); showUI(); }, 50);
+  }
+  [$("timeline"), $("zoomWrap")].forEach(function(el){
+    el.addEventListener("pointerenter", function(e){ zoomUI.mouse = e.pointerType === "mouse"; if(zoomUI.mouse) showZoom(500); });
+    el.addEventListener("pointerdown", function(e){ zoomUI.mouse = e.pointerType === "mouse"; zoomUI.down = true; showZoom(); });
+    ["pointerup", "pointercancel"].forEach(function(ev){
+      el.addEventListener(ev, function(){ zoomUI.down = false; showZoom(zoomUI.mouse ? 500 : 3000); });
+    });
+  });
 
   var ZOOM_SPAN = 360;   // seconds shown in the zoomed strip
   function zoomWindow(){
@@ -1057,19 +1154,9 @@
   function immersive(){ return document.body.classList.contains("immersive"); }
   function setImmersive(on){
     document.body.classList.toggle("immersive", on);
-    $("hideBtn").classList.toggle("on", on);
-    $("hideBtn").title = on ? "Show the controls normally (C)" : "Hide the controls (C)";
-    $("hideBtn").setAttribute("aria-label", $("hideBtn").title);
-    $("hideIcon").innerHTML = on ? '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m8 15 4-4 4 4"/>'
-                                 : '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m8 11 4 4 4-4"/>';
-    Store.set("immersive", on);
-    if(on){
-      // hide straight away; the pointer is still on the hide button at the bottom edge, so
-      // don't bring the controls back until it has left that area and returned
-      clearTimeout(ui.timer);
-      ui.overDock = false; ui.waitLeave = true;
-      document.body.classList.add("ui-hidden");
-    } else showUI();
+    $("pinBtn").setAttribute("aria-checked", on ? "false" : "true");
+    Store.set("autohide", on);
+    showUI();
     setTimeout(resize, 50);
   }
   function showUI(){
@@ -1080,12 +1167,26 @@
   }
   function hideUI(){
     if(!immersive()) return;
-    if(ui.overDock || document.querySelector(".modal.show")){
+    if(ui.overDock || document.querySelector(".modal.show") || document.querySelector(".menu:not([hidden])")){
       ui.timer = setTimeout(hideUI, 1000); return;
     }
     document.body.classList.add("ui-hidden");
   }
-  $("hideBtn").addEventListener("click", function(){ setImmersive(!immersive()); });
+  $("pinBtn").addEventListener("click", function(){ setImmersive(!immersive()); });
+  $("zoomPinBtn").addEventListener("click", function(){ setZoomPin(!$("dock").classList.contains("zoom-pin")); });
+  $("keysBtn").addEventListener("click", function(){ showModal("keysModal"); });
+
+  // menus that open from a button: the "more" menu and what to watch
+  function closeMenus(){ document.querySelectorAll(".menu").forEach(function(m){ m.hidden = true; }); }
+  [["menuBtn", "menu"], ["modeBtn", "modeMenu"]].forEach(function(p){
+    $(p[0]).addEventListener("click", function(){
+      var m = $(p[1]), open = m.hidden;
+      closeMenus(); m.hidden = !open;
+      if(open) showUI();
+    });
+    $(p[1]).addEventListener("click", function(e){ if(e.target.closest("button")) $(p[1]).hidden = true; });
+  });
+  document.addEventListener("pointerdown", function(e){ if(!e.target.closest(".pop-anchor")) closeMenus(); }, true);
   // with a mouse, only moving near the bottom edge brings the controls back, so holding or
   // moving over the picture doesn't; the pointer itself hides after a moment of stillness
   var cursorTimer = null;
@@ -1097,9 +1198,11 @@
     if(!nearBottom(e.clientY)) ui.waitLeave = false;
     else if(!ui.waitLeave) showUI();
   });
-  $("dock").addEventListener("pointerenter", function(e){ if(e.pointerType === "mouse") ui.overDock = true; });
-  $("dock").addEventListener("pointerleave", function(){ ui.overDock = false; });
-  $("dock").addEventListener("pointerdown", showUI);
+  [$("dock"), $("topBar")].forEach(function(el){
+    el.addEventListener("pointerenter", function(e){ if(e.pointerType === "mouse") ui.overDock = true; });
+    el.addEventListener("pointerleave", function(){ ui.overDock = false; });
+    el.addEventListener("pointerdown", showUI);
+  });
   document.querySelectorAll("#speedSeg button").forEach(function(b){
     b.addEventListener("click", function(){ setSpeed(+b.dataset.speed); });
   });
@@ -1151,7 +1254,7 @@
   function singleTap(){ togglePlay(); }
   function nearBottom(y){
     var r = $("player").getBoundingClientRect();
-    return y > r.bottom - ($("dock").offsetHeight + 40);
+    return y > r.bottom - ($("dock").offsetHeight + 40) || (immersive() && y < r.top + 64);
   }
   // step through watched time only: in the skipping modes, skipped parts don't count, so a jump
   // back from early in a stretch lands in the previous stretch instead of being skipped forward again
@@ -1222,10 +1325,6 @@
     if(side === "mid") singleTap();
     else tap.timer = setTimeout(function(){ tap.timer = null; singleTap(); }, 300);
   });
-  $("backSecBtn").addEventListener("click", function(){ state.peek = null; $("peekBar").hidden = true; seekTo(video.currentTime - 10); });
-  $("fwdSecBtn").addEventListener("click", function(){ seekTo(video.currentTime + 10); });
-  $("prevBtn").addEventListener("click", function(){ jumpPainting(-1); });
-  $("nextBtn").addEventListener("click", function(){ jumpPainting(1); });
   $("skippedBtn") && $("skippedBtn").addEventListener("click", peekPrevious);
   $("muteBtn").addEventListener("click", toggleMute);
   function toggleMute(){
@@ -1251,6 +1350,7 @@
   document.addEventListener("keydown", function(e){
     if($("player").hidden || e.target.tagName === "INPUT") return;
     if(BWImages.key(e)) return;
+    if(e.key === "Escape" && document.querySelector(".menu:not([hidden])")){ closeMenus(); return; }
     if(match){ if(e.key === "Escape"){ endMatch(); $("pictureModal").classList.add("show"); } return; }
     if(document.querySelector(".modal.show")){ if(e.key === "Escape") document.querySelector(".modal.show").classList.remove("show"); return; }
     var k = e.key;
@@ -1281,7 +1381,9 @@
 
   // ------------------------------------------------------------------ start
   BWImages.init({ video: video, toast: toast, fmt: fmt, stemOf: stemOf, helperURL: helperURL, fetchJSON: fetchJSON });
-  Store.get("immersive").then(function(on){ if(on) setImmersive(true); });
+  // the controls float over the video and fade unless "Keep the controls showing" is on
+  Store.get("autohide").then(function(on){ setImmersive(on !== false); });
+  Store.get("zoomPin").then(function(on){ if(on) setZoomPin(true); });
   Store.onblocked = function(){
     toast("Another Brushwork tab has an older version open. Close the other Brushwork tabs, then reload this one.", 9000);
   };

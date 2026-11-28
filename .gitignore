@@ -1,4 +1,5 @@
 helper/config.json
 helper/positions.json*
 helper/__pycache__/
+helper/thumbs/
 _test/

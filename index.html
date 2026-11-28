@@ -11,7 +11,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Brushwork">
-<meta name="theme-color" content="#181613">
+<meta name="theme-color" content="#121212">
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" href="apple-touch-icon.png">
 <link rel="manifest" href="manifest.webmanifest">
@@ -23,42 +23,27 @@
 <body>
 
 <header>
-  <div class="brand">
-    <button class="icon-btn" id="backBtn" title="Back to your videos" aria-label="Back to your videos" hidden>
-      <svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
-    </button>
-    <h1 id="title">Brushwork</h1>
-    <span class="sub" id="subtitle"></span>
-  </div>
+  <div class="brand"><h1>Brushwork</h1></div>
   <div class="head-right">
-    <span class="pill" id="helperPill" hidden title="The Brushwork helper on this PC is running">PC helper</span>
-    <button class="text-btn" id="pictureBtn" hidden>Video effects</button>
-    <button class="text-btn" id="statsBtn" hidden>Time split</button>
-    <button class="icon-btn" id="settingsBtn" title="Settings" aria-label="Settings" hidden>
-      <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
-    </button>
+    <span class="pill" id="helperPill" hidden title="The Brushwork helper on the PC is running">PC helper</span>
+    <button class="text-btn" id="openBtnSmall" hidden title="Open a video file from this device">Open video…</button>
   </div>
 </header>
 
 <!-- ============ library ============ -->
 <main id="library">
-  <section class="open-box">
+  <section class="open-box" id="openBox">
     <button class="primary" id="openBtn">Open video…</button>
     <p class="hint" id="openHint">Pick a prepped video, its <b>.brushwork.json</b> and any images together (all from the
       <b>brushwork</b> folder next to the original). Nothing leaves this device.</p>
     <input type="file" id="fileInput" multiple accept="video/*,image/*,.json,application/json,.mp4,.mov,.m4v,.jpg,.jpeg,.png" hidden>
   </section>
 
-  <section id="continueSection" hidden>
-    <h2>Continue watching</h2>
-    <div id="continueList" class="list"></div>
-  </section>
+  <section id="continueSection" hidden></section>
 
   <section id="helperSection" hidden>
-    <h2>On this PC</h2>
-    <p class="hint">Videos in your folders. Opening one that isn't ready asks before processing
-      it; it plays straight away and the skipping modes switch on as the analysis catches up.</p>
-    <div id="helperList" class="list"></div>
+    <h2>Paintings</h2>
+    <div id="helperList" class="cards"></div>
   </section>
 
   <section id="recentSection" hidden>
@@ -74,6 +59,14 @@
 
 <!-- ============ player ============ -->
 <main id="player" hidden>
+  <div class="topbar" id="topBar">
+    <div class="tb-left">
+      <button class="icon-btn" id="backBtn" title="Back to your videos" aria-label="Back to your videos">
+        <svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+      </button>
+      <span class="tb-title"><b id="pTitle"></b><span id="pSub"></span></span>
+    </div>
+  </div>
   <div class="stage" id="stage">
     <video id="video" playsinline webkit-playsinline preload="auto" crossorigin="anonymous"></video>
     <div class="matchbox" id="matchBox" hidden><div class="matchrect" id="matchRect"></div><div class="matchtip">Drag a box around the painting · Esc to cancel</div></div>
@@ -110,35 +103,23 @@
   </div>
 
   <div class="dock" id="dock">
-  <div class="timelines">
-    <canvas id="zoomline" class="zoomline"></canvas>
+    <div class="zoomwrap" id="zoomWrap"><canvas id="zoomline" class="zoomline"></canvas></div>
     <canvas id="timeline" class="timeline"></canvas>
-    <div class="legend">
-      <span><i class="sw paint"></i>Painting</span>
-      <span><i class="sw palette"></i>Palette</span>
-      <span><i class="sw idle"></i>Other</span>
-      <span><i class="sw talk"></i>Talking</span>
-      <span><i class="sw skip"></i>Skipped in this mode</span>
-    </div>
-  </div>
-
-  <div class="controls">
     <div class="transport">
-      <button class="icon-btn" id="prevBtn" title="Previous painting (Shift+←)" aria-label="Previous painting">
-        <svg viewBox="0 0 24 24"><path d="M6 5v14M18 6l-8 6 8 6z"/></svg></button>
-      <button class="icon-btn" id="backSecBtn" title="Back 10 s (←)" aria-label="Back 10 seconds">
-        <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><text x="12" y="15.5" text-anchor="middle" font-size="7" stroke="none" fill="currentColor">10</text></svg></button>
+      <span class="time"><span id="timeText">0:00 / 0:00</span><span class="kept" id="keptText"></span></span>
       <button class="icon-btn big" id="playBtn" title="Play / pause (Space)" aria-label="Play">
         <svg viewBox="0 0 24 24" id="playIcon"><path d="M7 4v16l13-8z"/></svg></button>
-      <button class="icon-btn" id="fwdSecBtn" title="Forward 10 s (→)" aria-label="Forward 10 seconds">
-        <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/><text x="12" y="15.5" text-anchor="middle" font-size="7" stroke="none" fill="currentColor">10</text></svg></button>
-      <button class="icon-btn" id="nextBtn" title="Next painting (Shift+→)" aria-label="Next painting">
-        <svg viewBox="0 0 24 24"><path d="M18 5v14M6 6l8 6-8 6z"/></svg></button>
-      <button class="icon-btn" id="skippedBtn" title="Watch the part skipped just before this (W)" aria-label="Watch the skipped part">
-        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/></svg></button>
-      <button class="icon-btn" id="imgBtn" title="Images (I)" aria-label="Images">
-        <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m21 17-5-5-8 7"/></svg></button>
-      <span class="time" id="timeText">0:00 / 0:00</span>
+      <span class="t-right">
+      <span class="pop-anchor">
+        <button class="pill-btn" id="modeBtn" title="What to watch (1 to 4)" aria-haspopup="true">
+          <span id="modeName"></span><svg viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg></button>
+        <div class="menu up modes" id="modeMenu" role="radiogroup" aria-label="What to watch" hidden>
+          <button data-mode="all" role="radio"><span class="mn"></span><span class="ml"></span></button>
+          <button data-mode="paint" role="radio"><span class="mn"></span><span class="ml"></span></button>
+          <button data-mode="talk" role="radio"><span class="mn"></span><span class="ml"></span></button>
+          <button data-mode="fast" role="radio"><span class="mn"></span><span class="ml"></span></button>
+        </div>
+      </span>
       <span class="speed-group">
         <button class="icon-btn sm" id="slowerBtn" title="Slower (&lt;)" aria-label="Slower">
           <svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></button>
@@ -146,21 +127,38 @@
         <button class="icon-btn sm" id="fasterBtn" title="Faster (&gt;)" aria-label="Faster">
           <svg viewBox="0 0 24 24"><path d="M6 12h12M12 6v12"/></svg></button>
       </span>
+      <button class="icon-btn" id="skippedBtn" title="Watch the part skipped just before this (W)" aria-label="Watch the skipped part">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/></svg></button>
+      <button class="icon-btn" id="imgBtn" title="Images (I)" aria-label="Images">
+        <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m21 17-5-5-8 7"/></svg></button>
       <button class="icon-btn" id="muteBtn" title="Mute (M)" aria-label="Mute">
         <svg viewBox="0 0 24 24" id="muteIcon"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16 9a4 4 0 0 1 0 6"/></svg></button>
-      <button class="icon-btn" id="hideBtn" title="Hide the controls (C)" aria-label="Hide the controls">
-        <svg viewBox="0 0 24 24" id="hideIcon"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m8 11 4 4 4-4"/></svg></button>
       <button class="icon-btn" id="fullBtn" title="Full screen (F)" aria-label="Full screen">
         <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+      <span class="pop-anchor">
+        <button class="icon-btn" id="menuBtn" title="More" aria-label="More" aria-haspopup="true">
+          <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg>
+        </button>
+        <div class="menu up" id="menu" hidden>
+          <button id="pictureBtn"><span>Video effects</span></button>
+          <button id="statsBtn"><span>Time split</span></button>
+          <button id="settingsBtn"><span>Settings</span></button>
+          <button id="keysBtn"><span>Keyboard shortcuts</span></button>
+          <hr>
+          <button id="pinBtn" role="menuitemcheckbox" aria-checked="false"><span>Keep the controls showing</span></button>
+          <button id="zoomPinBtn" role="menuitemcheckbox" aria-checked="false"><span>Keep the zoomed timeline showing</span></button>
+          <hr>
+          <div class="legend">
+            <span><i class="sw paint"></i>Painting</span>
+            <span><i class="sw palette"></i>Palette</span>
+            <span><i class="sw idle"></i>Other</span>
+            <span><i class="sw talk"></i>Talking (the line underneath)</span>
+            <span><i class="sw skip"></i>Skipped in this mode</span>
+          </div>
+        </div>
+      </span>
+      </span>
     </div>
-    <div class="modes" role="radiogroup" aria-label="What to show">
-      <button data-mode="all" role="radio">Everything</button>
-      <button data-mode="paint" role="radio">Painting</button>
-      <button data-mode="talk" role="radio">Painting + talking</button>
-      <button data-mode="fast" role="radio">Fast-forward the rest</button>
-    </div>
-    <div class="kept" id="keptText"></div>
-  </div>
   </div>
 </main>
 
@@ -319,10 +317,10 @@
       <tr><td>W</td><td>Watch the skipped part you're next to</td></tr>
       <tr><td>Esc</td><td>Back to skipping</td></tr>
       <tr><td>&lt; / &gt;</td><td>Slower / faster</td></tr>
-      <tr><td>Double-click</td><td>On the left / right of the video: back / forward 10 s</td></tr>
+      <tr><td>Double-click</td><td>On the left / right of the video: back / forward 10 s (double-tap on a touch screen)</td></tr>
       <tr><td>I · O</td><td>Image window · Image full screen</td></tr>
       <tr><td>G</td><td>Save this frame as an image</td></tr>
-      <tr><td>C</td><td>Hide / show the controls</td></tr>
+      <tr><td>C</td><td>Keep the controls showing, or let them fade</td></tr>
       <tr><td>Hold H</td><td>Play at the hold speed while held</td></tr>
       <tr><td>M · F</td><td>Mute · Full screen</td></tr>
     </table>

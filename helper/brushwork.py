@@ -498,6 +498,48 @@ def images_for(video):
     return [{"name": f, "session": mine(f)} for f in names]
 
 
+def cover_for(folder):
+    """The picture that stands for a folder's painting in the list: the finished painting if
+    one is named so, else the reference photo, else the first image."""
+    try:
+        names = [f for f in os.listdir(folder)
+                 if f.lower().endswith(IMG_EXT) and not f.lower().endswith(".gif") and os.path.isfile(os.path.join(folder, f))]
+    except OSError:
+        return None
+    def rank(f):
+        n = f.lower()
+        if re.search(r"final|fnl|finish", n) and "frame" not in n:
+            return 0
+        return 1 if "ref" in n else 2
+    names.sort(key=lambda f: (rank(f), f.lower()))
+    return os.path.join(folder, names[0]) if names else None
+
+
+THUMBS = os.path.join(HERE, "thumbs")
+
+
+def thumb(src, side=720):
+    """A small JPEG of an image (long side `side`), made once and kept in helper/thumbs."""
+    st = os.stat(src)
+    key = hashlib.sha1(f"{os.path.normcase(src)}|{st.st_mtime}|{st.st_size}|{side}".encode()).hexdigest()[:20]
+    dst = os.path.join(THUMBS, key + ".jpg")
+    if not os.path.exists(dst):
+        import cv2
+        img = cv2.imdecode(np.fromfile(src, dtype=np.uint8), cv2.IMREAD_COLOR)   # applies EXIF rotation
+        if img is None:
+            return None
+        k = side / max(img.shape[:2])
+        if k < 1:
+            img = cv2.resize(img, (round(img.shape[1] * k), round(img.shape[0] * k)), interpolation=cv2.INTER_AREA)
+        ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        if not ok:
+            return None
+        os.makedirs(THUMBS, exist_ok=True)
+        buf.tofile(dst + ".tmp")
+        os.replace(dst + ".tmp", dst)
+    return dst
+
+
 IPAD_IMG_MAX = 4096   # long side of the copies in the brushwork folder; the originals can be 24 MP
 
 
@@ -644,18 +686,23 @@ class Library:
                         i = vid_id(p)
                         self.paths[i] = p
                         items.append(self.status(i))
-        last = POS.by_id()
+        last, covers = POS.by_id(), {}
         for v in items:
             v["last"] = last.get(v["id"])     # where you were and when, from any device
+            d = v["folder"]
+            if d not in covers:
+                covers[d] = bool(cover_for(d))
+            v["cover"] = covers[d]            # whether /thumb has a picture for its folder
         return {"folders": cfg["folders"], "videos": items}
 
     def status(self, i):
         p = self.paths[i]
         a, pr = analysis_path(p), prepped_path(p)
-        complete = False
+        complete, dur = False, None
         if os.path.exists(a):
             try:
-                complete = json.load(open(a)).get("complete", False)
+                j = json.load(open(a))
+                complete, dur = j.get("complete", False), j.get("video", {}).get("duration")
             except Exception:
                 pass
         job = self.jobs.get(i)
@@ -678,7 +725,7 @@ class Library:
                 job.prep.update(state="error", message="the other run stopped")
         return {"id": i, "name": os.path.basename(p), "folder": os.path.dirname(p), "path": p,
                 "size": os.path.getsize(p), "analysis": "done" if complete else ("partial" if os.path.exists(a) else "none"),
-                "prepped": os.path.exists(pr),
+                "prepped": os.path.exists(pr), "dur": dur,
                 "job": None if not job else {"analyze": job.analyze, "prep": job.prep,
                                              "queued": i in self.queue}}
 
@@ -782,7 +829,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(LIB.scan())
             if u.path == "/api/position":
                 return self.send_json(POS.get(q.get("key", [""])[0]) or {})
-            if u.path in ("/api/status", "/api/analysis", "/video", "/api/images", "/image"):
+            if u.path in ("/api/status", "/api/analysis", "/video", "/api/images", "/image", "/thumb"):
                 i = q.get("id", [""])[0]
                 if i not in LIB.paths:
                     LIB.scan()
@@ -793,6 +840,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(LIB.status(i))
                 if u.path == "/api/images":
                     return self.send_json(images_for(p))
+                if u.path == "/thumb":      # the picture for this video's folder, small
+                    c = cover_for(os.path.dirname(p))
+                    t = thumb(c) if c else None
+                    if not t:
+                        return self.send_json({"error": "no picture"}, 404)
+                    return self.send_file(t, "image/jpeg")
                 if u.path == "/image":
                     n = q.get("n", [""])[0]
                     if n not in [im["name"] for im in images_for(p)]:
