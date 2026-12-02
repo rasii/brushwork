@@ -26,8 +26,8 @@ the video's name and the back button over the top left) and fade out after a few
 they stay hidden when you pause. Move the mouse to the bottom or top edge, or tap or click
 there, to bring them back (a key does too). The pill in the control bar picks what to watch
 and shows how long each mode runs; next to the time is how much is left from where you are.
-The **⋯** button holds Video effects, Time split, Settings, the keyboard shortcuts and the
-key to the timeline's tones. **Keep the controls showing** there (or **C**) puts them above
+**Video effects** and **Time split** sit at the top right, opposite the video's name. The
+**⋯** button holds Settings, the keyboard shortcuts and the key to the timeline's tones. **Keep the controls showing** there (or **C**) puts them above
 and below the video instead.
 
 **Timeline:** a thin line across the bottom: painting is the light tone, the palette and
@@ -79,7 +79,8 @@ its analysis file.
 stalling for a second or two). For each video it writes, in a `brushwork` folder next to it:
 
 - `<name>.brushwork.json` — the analysis (a few hundred KB)
-- `<name> (prepped).mp4` — the prepped copy (about half the size of the original)
+- `<name> (prepped).mp4` — the prepped copy (1080p at about 1.1 Mbps, so anywhere from a third of
+  the original's size, for a heavily encoded original, to nearly the same size, for one that was already compressed hard)
 
 Analysing a 3-hour session takes about 15 minutes; prepping about 20 (they run together).
 
@@ -135,18 +136,23 @@ The recordings are Zoom layouts: the canvas camera fills the main view, the pale
 sits in a corner picture-in-picture, a webcam strip at the side. The helper:
 
 - finds the main view, and tracks the palette inset in any corner (it moves between
-  sessions and sometimes within one) by its straight border lines; time without it
-  (the gallery view at the start, a screen share) is "other views";
+  sessions and sometimes within one) by its straight border lines, in lightness or colour
+  (late in a painting a light palette can sit in front of an equally light background);
+  time without it (the gallery view at the start, a screen share, a close-up) is "other
+  views", but the canvas is still watched then, leaving out where the inset last was, so
+  touch-ups and signing shown without the palette still count as painting;
 - measures motion over the canvas (minus the inset) and over the palette, at 2 frames a
   second, 384×216;
 - groups canvas motion into stretches and splits each stretch into 5-second pieces, then
   measures how much paint each piece added, at 768×432. A change counts only if it stays:
   it's compared with a clean canvas (the hand removed by taking the median of several
   frames) from just before the stretch, from just after it, from 30 seconds later, and
-  from at least 30 seconds before. So pointing and gesturing, a brush resting on the
+  from at least 30 seconds before, in lightness and in colour (so a stroke that changes
+  the hue but not how light it is still counts). So pointing and gesturing, a brush resting on the
   panel, and a hand held still don't count as painting, and the parts of a long stretch
   that were only talking with the hands over the canvas are skipped. Small camera shakes
-  and lighting shifts are allowed for. (Analyses from before v1.12 judge whole stretches;
+  and lighting shifts are allowed for, and a zoom or pan isn't taken for paint. (Analyses
+  from before v1.26 miss painting where the palette inset is hidden or hard to make out;
   the viewer still reads them, and **Process a folder** redoes them);
 - measures loudness every half second for talking (Zoom silences the room between
   phrases, so speech stands out clearly).

@@ -151,7 +151,8 @@
 
     var cat = new Uint8Array(n);
     for(i = 0; i < n; i++){
-      cat[i] = i >= nA ? CAT.PENDING : !valid[i] ? CAT.OFFVIEW : paint[i] ? CAT.PAINT : pal[i] ? CAT.PALETTE : CAT.IDLE;
+      // painting wins over "other view": a close-up without the palette window can be painting
+      cat[i] = i >= nA ? CAT.PENDING : paint[i] ? CAT.PAINT : !valid[i] ? CAT.OFFVIEW : pal[i] ? CAT.PALETTE : CAT.IDLE;
     }
 
     var rest = until < dur - 0.01 ? [[until, dur]] : [];

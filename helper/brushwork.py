@@ -16,7 +16,8 @@ from urllib.parse import urlparse, parse_qs, unquote
 
 import numpy as np
 
-VERSION = 2                                           # 2: stretches carry 5-second pieces
+VERSION = 3                                           # 2: stretches carry 5-second pieces
+                                                      # 3: colour, and the canvas is watched without the palette window
 PORT = 8777
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP_DIR = os.path.dirname(HERE)                       # the viewer's files, served at /
@@ -29,6 +30,10 @@ HALF = 6                                              # a clean canvas is the me
 FINE = 2                                              # pieces are judged at FINE x the analysis size
 SHIFT = int(os.environ.get("BW_SHIFT", 1))           # a pixel must differ from all within SHIFT px...
 DIFF = int(os.environ.get("BW_DIFF", 12))            # ...by more than DIFF grey levels to count as paint
+CDIFF = int(os.environ.get("BW_CDIFF", 8))           # ...or by more than CDIFF in colour (same lightness, new hue)
+CEDGE = 10                                            # colour step that counts as an edge of the palette window
+VIEWCHANGE = 0.6                                      # a stretch changing more of the canvas than this was a zoom or pan
+PIECEMAX = 0.2                                        # ...and so was a 5-second piece changing more than this
 LATER = 60                                            # ...and checked again this many samples later (30 s)
                                                       # (a highlight in an eye is a pixel or two at 384x216)
 NOWIN = 0x08000000 if os.name == "nt" else 0          # no console window for child processes
@@ -110,14 +115,23 @@ def find_main(frames):
     return [0, 0, W, H]
 
 
+def edges(f, axis):
+    """Steps between neighbouring pixels: in lightness, and (for a colour frame [Y, U, V]) in
+    colour too, so a light palette in front of a light yellow background still has an edge."""
+    if f.ndim == 2:
+        return np.abs(np.diff(f, axis=axis)) > 14
+    c = np.maximum(np.abs(np.diff(f[1], axis=axis)), np.abs(np.diff(f[2], axis=axis)))
+    return (np.abs(np.diff(f[0], axis=axis)) > 14) | (c > CEDGE)
+
+
 def find_inset(f, main):
     """Find a picture-in-picture rectangle in one of the main view's corners in a single
     frame: a straight horizontal edge running in from the left or right side, meeting a
     straight vertical edge running to the top or bottom. Returns [x0,y0,x1,y1] or None."""
     mx0, my0, mx1, my1 = main
     w, h = mx1 - mx0, my1 - my0
-    ey = np.abs(np.diff(f, axis=0)) > 14          # row y = edge between y and y+1
-    ex = np.abs(np.diff(f, axis=1)) > 14          # col x = edge between x and x+1
+    ey = edges(f, 0)                              # row y = edge between y and y+1
+    ex = edges(f, 1)                              # col x = edge between x and x+1
     best = None
     for side in ("l", "r"):
         sub = ey[my0:my1 - 1, mx0 + 1:mx1 - 1]
@@ -134,17 +148,22 @@ def find_inset(f, main):
                 if vert == "t" and y > my0 + h * 0.75 or vert == "b" and y < my0 + h * 0.25:
                     continue
                 ys = slice(my0 + 3, y - 2) if vert == "t" else slice(y + 3, my1 - 3)
-                band = ex[ys, max(x - 3, 0):min(x + 2, W - 1)]
-                if band.size == 0:
-                    continue
-                frac = band.any(axis=1).mean()
+                # the vertical edge is where the horizontal one ends -- or a little short of it,
+                # when an edge in the painting carries straight on from the window's edge
+                frac, k = 0.0, 0
+                for kk in range(0, int(w * 0.08) + 1):
+                    xc = x - kk if side == "l" else x + kk
+                    band = ex[ys, max(xc - 3, 0):min(xc + 2, W - 1)]
+                    if band.size and band.any(axis=1).mean() > frac + 0.05:
+                        frac, k = band.any(axis=1).mean(), kk
                 if frac < 0.7:
                     continue
-                score = n * frac
+                xv = x - k if side == "l" else x + k
+                score = (n - k) * frac
                 if side == "l":
-                    rect = [mx0, my0 if vert == "t" else y + 1, x + 1, y + 1 if vert == "t" else my1]
+                    rect = [mx0, my0 if vert == "t" else y + 1, xv + 1, y + 1 if vert == "t" else my1]
                 else:
-                    rect = [x + 1, my0 if vert == "t" else y + 1, mx1, y + 1 if vert == "t" else my1]
+                    rect = [xv + 1, my0 if vert == "t" else y + 1, mx1, y + 1 if vert == "t" else my1]
                 # a camera picture-in-picture is about 16:9 — rejects paint marks on the palette
                 # being taken for its edge
                 aspect = (rect[2] - rect[0]) / max(1, rect[3] - rect[1])
@@ -219,8 +238,16 @@ def make_masks(main, inset):
 
 def border_present(fr, border):
     hy, xs, vx, ys = border
-    a = np.abs(fr[hy + 1, xs] - fr[hy, xs]) > 10 if 0 <= hy < H - 1 else np.zeros(1, bool)
-    b = np.abs(fr[ys, vx + 1] - fr[ys, vx]) > 10 if 0 <= vx < W - 1 else np.zeros(1, bool)
+    planes = [fr] if fr.ndim == 2 else list(fr)
+
+    def step(p, q):
+        m = None
+        for k, P in enumerate(planes):
+            d = np.abs(P[p] - P[q]) > (10 if k == 0 else CEDGE)
+            m = d if m is None else m | d
+        return m
+    a = step((hy + 1, xs), (hy, xs)) if 0 <= hy < H - 1 else np.zeros(1, bool)
+    b = step((ys, vx + 1), (ys, vx)) if 0 <= vx < W - 1 else np.zeros(1, bool)
     return (a.mean() + b.mean()) / 2 > 0.45
 
 
@@ -255,34 +282,43 @@ def analyze(video, job=None, log=print):
     write_json(out, res)
 
     job.analyze["message"] = "watching"
+    # colour frames as Y, U, V planes; Y is stretched to full range so it matches the grey
+    # the thresholds were tuned on
     p = subprocess.Popen(["ffmpeg", "-v", "error", "-hwaccel", "auto", "-i", video, "-an",
-                          "-vf", f"fps={1 / STEP},scale={W * FINE}:{H * FINE}:flags=area,format=gray",
-                          "-f", "rawvideo", "-"], stdout=subprocess.PIPE, bufsize=W * H * FINE * FINE * 16,
-                         creationflags=NOWIN)
+                          "-vf", f"fps={1 / STEP},scale={W * FINE}:{H * FINE}:flags=area,format=yuv444p",
+                          "-pix_fmt", "yuv444p", "-f", "rawvideo", "-"], stdout=subprocess.PIPE,
+                         bufsize=W * H * FINE * FINE * 48, creationflags=NOWIN)
+    YLUT = np.clip(np.round((np.arange(256) - 16) * 255 / 219), 0, 255).astype(np.uint8)
     C_ACT, GAP = 0.004, int(3.0 / STEP)
     S = res["samples"]
     # open_st: [start_index, last_active_index, before_frame, clean canvas before, [(index, clean canvas)]]
     prev, ring, fring, open_st = None, [], [], None
     inset, cand, cand_n, misses = None, None, 0, 0
+    ghost = None                 # where the palette window was last seen, while it can't be found
     canvas, pal, border = make_masks(main, None)
     i, last_write = 0, time.time()
     pending, quiet_n = [], 0     # stretches waiting for their check 30 s later; samples without a stretch
     history = []                 # (index, clean canvas) from quiet moments, the last couple of minutes
 
     def clean(frames):
-        """The canvas with a moving hand mostly gone: the per-pixel median of a few frames."""
+        """The canvas with a moving hand mostly gone: the per-pixel median of a few frames
+        (each frame is [Y, U, V])."""
         return np.median(np.stack(frames), axis=0).astype(np.int16)
 
-    def differs(X, Y, cmask, R=SHIFT, T=DIFF):
-        """Where X differs from Y by more than T even allowing Y to shift up to R pixels
-        (the camera shakes when the panel is touched, and the board's grain is full of edges)
-        and allowing for an overall brightness change."""
-        X = X - int(np.median((X - Y)[cmask]))
-        out = np.ones(X.shape, bool)
+    def differs(X, Y, cmask, R=SHIFT, T=DIFF, TC=CDIFF):
+        """Where colour canvas X differs from Y -- by more than T in lightness, or more than TC
+        in colour -- even allowing Y to shift up to R pixels (the camera shakes when the panel
+        is touched, and the board's grain is full of edges) and allowing for an overall change
+        of brightness or colour cast."""
+        X = X - np.array([int(np.median((X[k] - Y[k])[cmask])) for k in range(3)], np.int16)[:, None, None]
+        light = np.ones(X.shape[1:], bool)
+        colour = np.ones(X.shape[1:], bool)
         for dy in range(-R, R + 1):
             for dx in range(-R, R + 1):
-                out &= np.abs(X - np.roll(np.roll(Y, dy, axis=0), dx, axis=1)) > T
-        return out
+                d = np.abs(X - np.roll(Y, (dy, dx), axis=(1, 2)))
+                light &= d[0] > T
+                colour &= np.maximum(d[1], d[2]) > TC
+        return light | colour
 
     def close(st, after, after_clean=None):
         s_i, last_i, before, before_clean, bounds, earlier = st
@@ -291,7 +327,11 @@ def analyze(video, job=None, log=print):
             change = float((np.abs(after - before)[canvas] > 18).mean())
         rec = [round((s_i - 1) * STEP, 2), round(last_i * STEP, 2), round(change, 5)]
         res["stretches"].append(rec)
-        if after_clean is not None and before_clean is not None:
+        if after_clean is not None and before_clean is not None and change > VIEWCHANGE:
+            rec.append([[rec[0], rec[1], 0.0]])    # the camera zoomed or panned: no paint to judge
+            settle_all()
+            history.clear()
+        elif after_clean is not None and before_clean is not None:
             judge(rec, before_clean, bounds, after_clean, last_i, earlier)
             remember(after_clean, i)
         elif after_clean is None:
@@ -309,7 +349,7 @@ def analyze(video, job=None, log=print):
         Each such pixel belongs to the piece in which it first changed."""
         cmask = np.repeat(np.repeat(canvas, FINE, axis=0), FINE, axis=1)
         pts = [(rec[0], A0)] + [(b * STEP, c) for b, c in bounds if b * STEP < rec[1] - 1.0] + [(rec[1], F)]
-        parts, seen = [], np.zeros(A0.shape, bool)
+        parts, seen = [], np.zeros(A0.shape[1:], bool)
         for (t0, A), (t1, B) in zip(pts, pts[1:]):
             now = differs(B, A0, cmask)
             parts.append((t0, t1, now & ~seen))
@@ -323,8 +363,10 @@ def analyze(video, job=None, log=print):
         lasting = differs(F, A0, cmask) & differs(L, A0, cmask)
         if E is not None:
             lasting &= differs(L, E, cmask)
-        rec.append([[round(t0, 2), round(t1, 2), round(float((m & lasting)[cmask].mean()), 5)]
-                    for t0, t1, m in parts])
+        def score(m):
+            v = float((m & lasting)[cmask].mean())
+            return 0.0 if v > PIECEMAX else round(v, 5)    # that much in 5 s: the camera moved
+        rec.append([[round(t0, 2), round(t1, 2), score(m)] for t0, t1, m in parts])
 
     def remember(C, at_i):
         """A clean canvas from a quiet moment: the second look for stretches 30 s or more
@@ -345,17 +387,19 @@ def analyze(video, job=None, log=print):
         pending.clear()
 
     while True:
-        buf = p.stdout.read(W * H * FINE * FINE)
-        if len(buf) < W * H * FINE * FINE:
+        buf = p.stdout.read(W * H * FINE * FINE * 3)
+        if len(buf) < W * H * FINE * FINE * 3:
             break
-        big = np.frombuffer(buf, np.uint8).reshape(H * FINE, W * FINE)
-        fr = big.reshape(H, FINE, W, FINE).mean(axis=(1, 3)).round().astype(np.int16)
+        big = np.frombuffer(buf, np.uint8).reshape(3, H * FINE, W * FINE).copy()
+        big[0] = YLUT[big[0]]
+        fr3 = big.reshape(3, H, FINE, W, FINE).mean(axis=(2, 4)).round().astype(np.int16)
+        fr = fr3[0]                                   # lightness, for movement
         fring.append(big); fring = fring[-(2 * HALF + 1):]
 
         # track the palette inset: look every 2 s; switch after 5 matching sightings in a row,
         # drop it after a minute without seeing it
         if i % 4 == 0:
-            r = find_inset(fr, main)
+            r = find_inset(fr3, main)
             if r is not None and same_rect(r, inset):
                 misses = 0
             elif r is not None:
@@ -367,30 +411,34 @@ def analyze(video, job=None, log=print):
                     if open_st:
                         close(open_st, None); open_st = None
                     inset, cand, cand_n, misses = cand, None, 0, 0
+                    ghost = None
                     canvas, pal, border = make_masks(main, inset)
                     res["layout"]["insets"].append([round(i * STEP, 1), frac(inset)])
                     log(f"  palette inset at {i * STEP / 60:.1f} min: {inset}")
             else:
                 misses += 1
                 if inset is not None and misses >= 30:
-                    if open_st:
-                        close(open_st, None); open_st = None
-                    inset = None
-                    canvas, pal, border = make_masks(main, None)
+                    # not seen for a minute -- it may be hidden, or just hard to make out. Keep
+                    # watching the canvas, still leaving out where the window was, so paint going
+                    # onto the palette isn't taken for paint going onto the painting
+                    ghost, inset = inset, None
+                    pal = border = None
                     res["layout"]["insets"].append([round(i * STEP, 1), None])
 
-        ok = inset is not None and border_present(fr, border)
-        if prev is None or inset is None:
+        ok = inset is not None and border_present(fr3, border)     # the palette window is showing
+        if prev is None:
             cf = pf = 0.0
         else:
             d = np.abs(fr - prev)
             cf = float((d[canvas] > 20).mean())
-            pf = float((d[pal] > 20).mean())
+            pf = float((d[pal] > 20).mean()) if inset is not None else 0.0
         S["canvas"].append(int(round(cf * 10000)))
         S["palette"].append(int(round(pf * 10000)))
         S["layout"].append(int(ok))
 
-        active = ok and C_ACT < cf <= 0.3
+        # with the palette window known, a hand over its border means he's at the palette;
+        # without it (hidden, or a close-up) the canvas is still watched
+        active = (ok if inset is not None else True) and C_ACT < cf <= 0.3
         if cf > 0.3 and open_st:                     # camera moved: close without judging
             close(open_st, None); open_st = None
         if active:
