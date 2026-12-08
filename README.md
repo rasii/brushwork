@@ -105,6 +105,22 @@ your local network" — that's the helper.
 Needs Python 3 with numpy (`py -3.8` is what the launchers call) and ffmpeg on the PATH.
 Uses the NVIDIA encoder when there is one, otherwise x264.
 
+### Or as a Docker container
+
+The helper can instead run in Docker Desktop, with no window: it starts with Docker, restarts
+itself if it stops, and works through new videos (and analyses made by an older version) in the
+background, one at a time.
+
+1. Copy `.env.example` to `.env` and set `VIDEOS` to your video folder.
+2. In this folder: `docker compose up -d --build`
+
+The viewer is at http://127.0.0.1:8777/ as before (**Brushwork Helper.bat** just opens it), and
+**Process a folder.bat** hands folders to the container. The project folder is mapped into the
+container, so after an update `docker compose restart` is enough; saved places stay in
+`helper/positions.json`, shared with the plain helper. An NVIDIA card is used for
+the prepped copies when Docker can reach it (Docker Desktop with WSL 2 and a current driver);
+without one they are made on the CPU. Set `AUTO=0` in `.env` to process videos only when you open them.
+
 ## On the iPad
 
 **Streaming from the PC:** while the helper runs, open `http://<the PC's address>:8777/` in

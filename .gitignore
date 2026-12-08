@@ -3,3 +3,4 @@ helper/positions.json*
 helper/__pycache__/
 helper/thumbs/
 _test/
+.env

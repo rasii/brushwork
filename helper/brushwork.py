@@ -10,7 +10,7 @@ For each video it writes, in a "brushwork" folder next to the video:
 
 Needs ffmpeg/ffprobe on PATH and numpy.
 """
-import base64, hashlib, json, math, os, re, shutil, subprocess, sys, threading, time, traceback
+import base64, hashlib, json, math, ntpath, os, re, shutil, subprocess, sys, threading, time, traceback
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, unquote
 
@@ -21,8 +21,10 @@ VERSION = 3                                           # 2: stretches carry 5-sec
 PORT = 8777
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP_DIR = os.path.dirname(HERE)                       # the viewer's files, served at /
-CONFIG = os.path.join(HERE, "config.json")
-POSITIONS = os.path.join(HERE, "positions.json")     # where you were in each video, shared by every device
+DATA = os.environ.get("BW_DATA", HERE)               # config, saved places and thumbnails
+CONFIG = os.path.join(DATA, "config.json")
+POSITIONS = os.path.join(DATA, "positions.json")     # where you were in each video, shared by every device
+IN_DOCKER = os.path.exists("/.dockerenv")
 STEP = 0.5                                            # seconds per sample
 W, H = 384, 216                                       # analysis frame size
 PIECE = 10                                            # samples per piece of a stretch (5 s)
@@ -51,6 +53,11 @@ def stem(video):
 
 def analysis_path(video):
     return os.path.join(side_dir(video), stem(video) + ".brushwork.json")
+
+
+def redo_path(video):
+    """Where a redone analysis is written while the old, finished one stays readable."""
+    return os.path.join(side_dir(video), stem(video) + ".brushwork.redo.json")
 
 
 def prepped_path(video):
@@ -254,7 +261,14 @@ def border_present(fr, border):
 def analyze(video, job=None, log=print):
     job = job or Job(video)
     os.makedirs(side_dir(video), exist_ok=True)
-    out = analysis_path(video)
+    final = analysis_path(video)
+    try:
+        had = json.load(open(final)).get("complete", False)
+    except Exception:
+        had = False
+    # redoing a finished analysis (made by an older version): keep the old one until the new one is
+    # done, so a video can still be watched with its skipping while it's redone
+    out = redo_path(video) if had else final
     info = probe(video)
     dur = info["duration"]
     job.analyze.update(state="running", message="finding the layout")
@@ -284,7 +298,7 @@ def analyze(video, job=None, log=print):
     job.analyze["message"] = "watching"
     # colour frames as Y, U, V planes; Y is stretched to full range so it matches the grey
     # the thresholds were tuned on
-    p = subprocess.Popen(["ffmpeg", "-v", "error", "-hwaccel", "auto", "-i", video, "-an",
+    p = subprocess.Popen(["ffmpeg", "-v", "error", "-i", video, "-an",
                           "-vf", f"fps={1 / STEP},scale={W * FINE}:{H * FINE}:flags=area,format=yuv444p",
                           "-pix_fmt", "yuv444p", "-f", "rawvideo", "-"], stdout=subprocess.PIPE,
                          bufsize=W * H * FINE * FINE * 48, creationflags=NOWIN)
@@ -476,8 +490,10 @@ def analyze(video, job=None, log=print):
     res["analyzedUntil"] = round(i * STEP, 1)
     res["complete"] = True
     write_json(out, res)
+    if out != final:
+        os.replace(out, final)
     job.analyze.update(state="done", progress=1.0, message="")
-    log(f"analysis written: {out}")
+    log(f"analysis written: {final}")
     return res
 
 
@@ -563,7 +579,7 @@ def cover_for(folder):
     return os.path.join(folder, names[0]) if names else None
 
 
-THUMBS = os.path.join(HERE, "thumbs")
+THUMBS = os.path.join(DATA, "thumbs")
 
 
 def thumb(src, side=720):
@@ -629,7 +645,7 @@ def process(video, job=None, log=print):
         log(f"couldn't copy the images: {e}")
     threads = []
     partial_prep = prepped_path(video)[:-4] + ".partial.mp4"
-    if not analysis_complete(video) and busy_elsewhere(analysis_path(video)):
+    if not analysis_complete(video) and (busy_elsewhere(analysis_path(video)) or busy_elsewhere(redo_path(video))):
         job.analyze.update(state="elsewhere", message="being analysed by another run")
     elif not analysis_complete(video):
         threads.append(threading.Thread(target=_safe, args=(analyze, video, job, log, "analyze")))
@@ -657,10 +673,41 @@ def _safe(fn, video, job, log, key):
 # ----------------------------------------------------------------------------- server
 
 def load_config():
-    cfg = {"folders": [], "port": PORT, "network": True}     # network: other devices at home can stream
+    # network: other devices at home can stream; auto: work through videos that need analysing or
+    # prepping in the background
+    cfg = {"folders": [], "port": PORT, "network": True, "auto": False, "hostPaths": {}}
     if os.path.exists(CONFIG):
         cfg.update(json.load(open(CONFIG)))
+    # the Docker container is set up through its environment (see compose.yaml)
+    env = os.environ
+    if env.get("BW_FOLDERS"):
+        cfg["folders"] = [f for f in env["BW_FOLDERS"].split("|") if f]
+    if env.get("BW_HOSTPATHS"):       # "/videos=E:/Painting demos|..." -- where they are on the PC
+        cfg["hostPaths"] = dict(x.split("=", 1) for x in env["BW_HOSTPATHS"].split("|") if "=" in x)
+    if env.get("BW_AUTO"):
+        cfg["auto"] = env["BW_AUTO"].lower() not in ("0", "false", "no", "off")
     return cfg
+
+
+def host_path(path):
+    """The video's path as Windows sees it, when the helper runs in a container with the folder
+    mapped in -- so a video keeps the same id (and its saved place) either way."""
+    for inside, outside in load_config().get("hostPaths", {}).items():
+        inside = inside.rstrip("/")
+        if path == inside or path.startswith(inside + "/"):
+            return outside.rstrip("/\\") + path[len(inside):]
+    return path
+
+
+def inside_path(path):
+    """The other way round: a path as Windows sees it (dragged onto Process a folder.bat) to where
+    it is in the container."""
+    norm = path.replace("\\", "/").rstrip("/")
+    for inside, outside in load_config().get("hostPaths", {}).items():
+        o = outside.replace("\\", "/").rstrip("/")
+        if norm.lower() == o.lower() or norm.lower().startswith(o.lower() + "/"):
+            return inside.rstrip("/") + norm[len(o):]
+    return path
 
 
 class Positions:
@@ -711,7 +758,12 @@ POS = Positions()
 
 
 def vid_id(path):
-    return hashlib.sha1(os.path.normcase(os.path.abspath(path)).encode()).hexdigest()[:16]
+    hp = host_path(path)
+    if hp != path or os.name == "nt":       # a Windows path: the same id the helper makes on Windows
+        key = ntpath.normcase(ntpath.normpath(hp))
+    else:
+        key = os.path.normcase(os.path.abspath(path))
+    return hashlib.sha1(key.encode()).hexdigest()[:16]
 
 
 class Library:
@@ -720,7 +772,9 @@ class Library:
         self.jobs = {}
         self.lock = threading.Lock()
         self.queue = []
+        self.failed = set()          # left alone by the background queue until the next start
         threading.Thread(target=self._worker, daemon=True).start()
+        threading.Thread(target=self._auto, daemon=True).start()
 
     def scan(self):
         cfg = load_config()
@@ -756,11 +810,12 @@ class Library:
         job = self.jobs.get(i)
         if job and job.analyze["state"] == "elsewhere":
             try:
-                a_ = json.load(open(a))
+                w = redo_path(p) if os.path.exists(redo_path(p)) else a     # the file being written
+                a_ = json.load(open(w))
                 job.analyze["progress"] = a_["analyzedUntil"] / a_["video"]["duration"]
-                if a_.get("complete"):
+                if analysis_complete(p):
                     job.analyze.update(state="done", progress=1.0)
-                elif not busy_elsewhere(a):
+                elif not busy_elsewhere(w):
                     job.analyze.update(state="error", message="the other run stopped")
                 else:
                     job.analyze["state_shown"] = "running"
@@ -777,19 +832,52 @@ class Library:
                 "job": None if not job else {"analyze": job.analyze, "prep": job.prep,
                                              "queued": i in self.queue}}
 
-    def start(self, i):
+    def start(self, i, auto=False):
         with self.lock:
-            if i in self.jobs and any(s["state"] in ("running", "waiting", "elsewhere") for s in (self.jobs[i].analyze, self.jobs[i].prep)):
+            if i in self.queue or (i in self.jobs and any(s["state"] in ("running", "elsewhere") for s in (self.jobs[i].analyze, self.jobs[i].prep))):
+                if not auto and i in self.queue[1:]:      # asked for: move it to the front
+                    self.queue.remove(i); self.queue.insert(1, i)
                 return
             self.jobs[i] = Job(self.paths[i])
-            self.queue.append(i)
+            if auto:
+                self.queue.append(i)
+            else:                 # a video you opened goes ahead of the background work
+                self.failed.discard(i)
+                self.queue.insert(1 if self.queue else 0, i)
+
+    def _auto(self):
+        """With "auto" on, look for videos that need analysing (or redoing, after an analysis
+        update) or prepping every ten minutes, and queue them one after another."""
+        time.sleep(20)
+        while True:
+            try:
+                if load_config().get("auto"):
+                    self.scan()
+                    for i, p in list(self.paths.items()):
+                        if i in self.failed or i in self.queue:
+                            continue
+                        try:
+                            settled = time.time() - os.path.getmtime(p) > 300    # not still being copied
+                        except OSError:
+                            continue
+                        if settled and (not analysis_complete(p) or not os.path.exists(prepped_path(p))):
+                            print(f"queued: {p}", flush=True)
+                            self.start(i, auto=True)
+            except Exception:
+                traceback.print_exc()
+            time.sleep(600)
 
     def _worker(self):
         while True:
             if self.queue:
                 i = self.queue[0]
                 try:
-                    process(self.paths[i], self.jobs[i])
+                    job = process(self.paths[i], self.jobs[i])
+                    if any(s["state"] == "error" for s in (job.analyze, job.prep)):
+                        self.failed.add(i)
+                except Exception:
+                    traceback.print_exc()
+                    self.failed.add(i)
                 finally:
                     with self.lock:
                         self.queue.pop(0)
@@ -992,9 +1080,17 @@ def serve(open_browser=False):
             webbrowser.open(url)
         time.sleep(4)
         return
-    print(f"Brushwork helper running - open {url}  (close this window to stop it)")
+    if IN_DOCKER:      # the port Docker publishes it on, which may differ from the one inside
+        url = f"http://127.0.0.1:{os.environ.get('BW_PUBLIC_PORT', port)}/"
+        print(f"Brushwork helper running in Docker - open {url}")
+    else:
+        print(f"Brushwork helper running - open {url}  (close this window to stop it)")
     print("Video folders:", ", ".join(cfg["folders"]) or "(none)")
-    if host != "127.0.0.1":
+    if cfg.get("auto"):
+        print("Videos that need analysing or prepping are worked through in the background.")
+    if IN_DOCKER:
+        print(f"On an iPad on the same network, open http://<this PC's address>:{url.split(':')[-1]} in Safari")
+    elif host != "127.0.0.1":
         ip = lan_address()
         print(f"On an iPad on the same network, open http://{ip or '<this PC>'}:{port}/ in Safari"
               "  (set \"network\": false in config.json to turn this off)")
@@ -1009,7 +1105,7 @@ def main():
     if not args or args[0] == "serve":
         return serve(open_browser="--open" in args)
     if args[0] in ("process", "analyze", "prep") and len(args) > 1:
-        target = args[1]
+        target = inside_path(args[1])
         vids = [target] if os.path.isfile(target) else [
             os.path.join(r, f) for r, d, fs in os.walk(target) if "brushwork" not in r.lower()
             for f in sorted(fs) if f.lower().endswith((".mp4", ".mov", ".m4v", ".mkv"))]

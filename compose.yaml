@@ -1,0 +1,28 @@
+# The Brushwork helper as a Docker container. Set it up with a .env file next to this one
+# (copy .env.example), then:  docker compose up -d --build
+name: brushwork
+services:
+  helper:
+    build: ./docker
+    container_name: brushwork
+    restart: unless-stopped          # starts with Docker Desktop, and again if it stops
+    ports:
+      - "${PORT:-8777}:8777"
+    volumes:
+      - ./:/app                      # the viewer and helper; saved places stay in helper/
+      - type: bind
+        source: ${VIDEOS:?Set VIDEOS in .env to your video folder}
+        target: /videos
+    environment:
+      BW_FOLDERS: /videos
+      BW_HOSTPATHS: /videos=${VIDEOS}
+      BW_AUTO: ${AUTO:-1}
+      BW_PUBLIC_PORT: ${PORT:-8777}
+      NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
