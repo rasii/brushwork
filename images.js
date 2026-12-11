@@ -213,7 +213,7 @@
       ui = Object.assign(defaultUI(), rec.imgUI || {});
       items = r[0].map(function(im){
         return { name: im.name, session: im.session, saved: false,
-                 url: H.helperURL("/image?id=" + s.id + "&n=" + encodeURIComponent(im.name)) };
+                 url: H.helperURL("/image?id=" + s.id + "&n=" + encodeURIComponent(im.name) + (H.smallImages ? "&s=1" : "")) };
       });
       return loadSaved(rec.imgs || []);
     }).then(function(){

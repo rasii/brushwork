@@ -38,7 +38,9 @@ to jump to that spot. It closes again a moment after you let go; **Keep the zoom
 showing** in the **⋯** menu leaves it up.
 
 **Jumping:** double-tap (or double-click) the right side of the video to jump forward 10 s,
-the left side to jump back; each further quick tap adds another 10 s.
+the left side to jump back; each further quick tap adds another 10 s. The arrow keys do the
+same. In the skipping modes a jump counts only time you'd watch, so jumping back from the start
+of a stretch lands near the end of the one before.
 
 **Speed:** the − and + buttons either side of the speed step it down and up; tapping the
 speed itself opens the full list. Playback speed runs from 0.25× to 3×, for
@@ -96,10 +98,18 @@ Analysing a 3-hour session takes about 15 minutes; prepping about 20 (they run t
    catches up (it works front to back, the first hour is ready in about 5 minutes). When
    the prepped copy is ready the viewer switches to it without interrupting.
 3. To process videos ahead of time (overnight), drag a video or a whole folder onto
-   **Process a folder.bat**.
+   **Process a folder.bat**. A folder is worked through two videos at a time.
+
+When the analysis itself is improved, videos analysed before show **analysis out of date** in
+the list. They still play with the skipping they have; opening one offers to redo it (it keeps
+playing meanwhile, and switches to the new analysis when that's done), or drag the folder onto
+**Process a folder.bat** to redo them all.
 
 The hosted viewer (GitHub Pages) also finds the helper when it's running on the same PC,
-so you can use either address. Chrome/Edge may ask once to allow it to reach "devices on
+so you can use either address. The helper only answers its own page and the hosted viewer, not
+other web pages open in the browser: by default any `https://<name>.github.io` page counts as
+the hosted viewer; `"origins": ["https://yourname.github.io"]` in `helper/config.json` (or
+`ORIGINS` in the Docker `.env`) narrows that to yours. Chrome/Edge may ask once to allow it to reach "devices on
 your local network" — that's the helper.
 
 Needs Python 3 with numpy (`py -3.8` is what the launchers call) and ffmpeg on the PATH.
@@ -125,7 +135,8 @@ without one they are made on the CPU. Set `AUTO=0` in `.env` to process videos o
 
 **Streaming from the PC:** while the helper runs, open `http://<the PC's address>:8777/` in
 Safari on the iPad (the helper's window shows the address). You get the same video list as on
-the PC, and videos stream from it with nothing to copy. Away from home this works over
+the PC, and videos stream from it with nothing to copy (images are sent at up to 4096 px on a
+tablet or phone, in full on a PC). Away from home this works over
 Tailscale too, using the PC's Tailscale name or `100.x` address. Windows may ask once to let
 Python through the firewall; allow it on private networks. This copy of the app needs the PC
 and keeps its own settings, separate from the home-screen app below. To turn streaming off,

@@ -238,9 +238,11 @@
     if(v.analysis === "none") return { text: "Not processed", frac: frac };
     if(v.analysis === "partial") return { text: "Partly analysed", frac: frac };
     if(!v.prepped) return { text: "No prepped copy", frac: frac };
-    if(watched(v)) return { text: "Watched", frac: 1 };
-    if(v.last && v.last.pos > 1) return { text: fmt(v.last.pos) + " / " + fmt(d), frac: frac };
-    return { text: d ? fmt(d) : "", frac: 0 };
+    // analysed by an older version: it still plays with its skipping, and opening it offers to redo it
+    var old = v.analysis === "outdated" ? " \u00B7 analysis out of date" : "";
+    if(watched(v)) return { text: "Watched" + old, frac: 1 };
+    if(v.last && v.last.pos > 1) return { text: fmt(v.last.pos) + " / " + fmt(d) + old, frac: frac };
+    return { text: (d ? fmt(d) : "") + old, frac: 0 };
   }
   function ago(t){
     var m = Math.round((Date.now() - t) / 60000);
@@ -256,7 +258,7 @@
     var out = [];
     var j = v.job;
     if(j && run(j.analyze)) out.push('<span class="badge run">Analysing ' + Math.round(j.analyze.progress * 100) + '%</span>');
-    else if(v.analysis === "done") out.push('<span class="badge ok">Analysed</span>');
+    else if(v.analysis === "done" || v.analysis === "outdated") out.push('<span class="badge ok">Analysed</span>');
     else if(j && j.queued) out.push('<span class="badge run">Queued</span>');
     else if(v.analysis === "partial") out.push('<span class="badge">Partly analysed</span>');
     else out.push('<span class="badge">Not analysed</span>');
@@ -293,10 +295,15 @@
     var needs = v.analysis !== "done" || !v.prepped;
     var busy = v.job && (run(v.job.analyze) || run(v.job.prep) || v.job.queued);
     if(needs && !busy && !choice){
+      var outdated = v.analysis === "outdated";
       $("processTitle").textContent = v.name;
       $("processWhat").textContent = v.analysis === "done" ? "It's analysed but has no prepped copy yet." :
-        v.analysis === "partial" ? "Its analysis isn't finished (or was made by an older version)." :
+        outdated ? "Its analysis was made by an older version of Brushwork, which missed some painting. " +
+                   "Redoing it takes about 15 minutes for a 3-hour session; meanwhile it plays with the skipping it has now." :
+        v.analysis === "partial" ? "Its analysis isn't finished." :
         "It hasn't been analysed or prepped yet.";
+      $("processHint").hidden = outdated && v.prepped;
+      $("processGo").textContent = outdated && v.prepped ? "Redo and watch" : "Process and watch";
       $("processGo").onclick = function(){ $("processModal").classList.remove("show"); openHelperVideo(v, "process"); };
       $("processWatch").onclick = function(){ $("processModal").classList.remove("show"); openHelperVideo(v, "watch"); };
       showModal("processModal");
@@ -416,21 +423,28 @@
     if(!s || s.source !== "helper") return stopPoll();
     fetchJSON(helperURL("/api/status?id=" + s.id)).then(function(st){
       var j = st.job, parts = [];
-      if(j && run(j.analyze)) parts.push("Analysing " + Math.round(j.analyze.progress * 100) + "%" +
+      var redo = state.A && state.A.complete;       // a finished analysis being redone: it keeps working meanwhile
+      if(j && run(j.analyze)) parts.push(redo ? "Redoing the analysis " + Math.round(j.analyze.progress * 100) + "%" :
+        "Analysing " + Math.round(j.analyze.progress * 100) + "%" +
         (state.D && state.D.until > 0 ? " — skipping works up to " + fmt(state.D.until) : ""));
       if(j && run(j.prep)) parts.push("Preparing smooth-skip copy" + (j.prep.progress ? " " + Math.round(j.prep.progress * 100) + "%" : "…"));
       if(j && j.queued && j.analyze.state === "waiting") parts.push("Waiting for another video to finish");
       $("statusBar").textContent = parts.join(" · ");
       $("statusBar").hidden = !parts.length;
-      var refresh = j && (run(j.analyze) || st.analysis === "done") &&
-                    (!state.A || !state.A.complete);
+      var busy = j && (run(j.analyze) || run(j.prep) || j.queued);
+      // a redone analysis has replaced the one we have
+      var newer = redo && st.analysis === "done" && st.aver && state.A.version !== st.aver;
+      var refresh = newer || (j && (run(j.analyze) || st.analysis === "done") &&
+                              (!state.A || !state.A.complete));
       var p = refresh ? fetchJSON(helperURL("/api/analysis?id=" + s.id)).then(function(A){
         if(state.session !== s) return;
         state.A = A; rederive();
       }).catch(function(){}) : Promise.resolve();
       p.then(function(){
         if(st.prepped && !state.prepped) swapToPrepped();
-        if(st.analysis === "done" && st.prepped && state.A && state.A.complete) stopPoll();
+        if(newer && state.A.version === st.aver) toast("The analysis has been redone", 3000);
+        if(!busy && st.prepped && state.A && state.A.complete &&
+           (st.analysis === "done" || st.analysis === "outdated") && state.A.version === st.aver) stopPoll();
       });
     }).catch(function(){});
   }
@@ -684,7 +698,8 @@
   var left = { key: "" };
   function updateTime(){
     var t = video.currentTime;
-    $("timeText").textContent = fmt(t) + " / " + fmt(video.duration);
+    var clock = fmt(t) + " / " + fmt(video.duration);
+    if(clock !== left.clock){ left.clock = clock; $("timeText").textContent = clock; }
     var D = state.D, s = state.settings; if(!D) return;
     var key = [Math.floor(t / 5), state.mode, s.speed, s.fastRate, D.until].join("|");
     if(key === left.key) return;
@@ -769,7 +784,11 @@
     baseCanvas.width = c.width; baseCanvas.height = c.height;
     var dur = state.D ? state.D.stats.duration : (video.duration || 1);
     paintRange(baseCanvas.getContext("2d"), c.width, c.height, 0, dur, dpr);
+    drawn.base++;
   }
+  // what the timelines last showed: a frame that would look the same isn't drawn again (a paused
+  // video would otherwise be redrawn 60 times a second)
+  var drawn = { base: 0, main: "", zoom: "" };
 
   // The whole-video timeline rests as a thin line and opens to its full height while it's
   // being used (hovered, touched, or the zoomed strip is showing).
@@ -781,20 +800,29 @@
     tlOpen += ((zoomOn ? 1 : 0) - tlOpen) * 0.3;
     if(Math.abs((zoomOn ? 1 : 0) - tlOpen) < 0.02) tlOpen = zoomOn ? 1 : 0;
     var thin = Math.round(5 * dpr), bh = Math.round(thin + (c.height - thin) * tlOpen), y = Math.round((c.height - bh) / 2);
-    ctx.clearRect(0, 0, c.width, c.height);
-    if(baseCanvas.width && baseCanvas.height) ctx.drawImage(baseCanvas, 0, 0, baseCanvas.width, baseCanvas.height, 0, y, c.width, bh);
-    var zw = zoomWindow();
-    if(zoomOn){      // the part the zoomed strip shows
-      var x0 = zw[0] / dur * c.width, x1 = zw[1] / dur * c.width;
-      ctx.strokeStyle = "rgba(236,235,232,0.6)"; ctx.lineWidth = dpr;
-      ctx.strokeRect(x0 + 0.5, y + 0.5, Math.max(2, x1 - x0) - 1, bh - 1);
+    var zw = zoomWindow(), x = t / dur * c.width;
+    var sig = [drawn.base, c.width, c.height, bh, zoomOn, accent, Math.round(x * 2),
+               zoomOn ? Math.round(zw[0] / dur * c.width * 2) : 0].join("|");
+    if(sig !== drawn.main){
+      drawn.main = sig;
+      ctx.clearRect(0, 0, c.width, c.height);
+      if(baseCanvas.width && baseCanvas.height) ctx.drawImage(baseCanvas, 0, 0, baseCanvas.width, baseCanvas.height, 0, y, c.width, bh);
+      if(zoomOn){      // the part the zoomed strip shows
+        var x0 = zw[0] / dur * c.width, x1 = zw[1] / dur * c.width;
+        ctx.strokeStyle = "rgba(236,235,232,0.6)"; ctx.lineWidth = dpr;
+        ctx.strokeRect(x0 + 0.5, y + 0.5, Math.max(2, x1 - x0) - 1, bh - 1);
+      }
+      var pw = Math.max(2, Math.round(2 * dpr)), ph = Math.min(c.height, bh + Math.round(8 * dpr));
+      ctx.fillStyle = accent; ctx.fillRect(Math.round(x - pw / 2), Math.round((c.height - ph) / 2), pw, ph);
     }
-    var x = t / dur * c.width, pw = Math.max(2, Math.round(2 * dpr)), ph = Math.min(c.height, bh + Math.round(8 * dpr));
-    ctx.fillStyle = accent; ctx.fillRect(Math.round(x - pw / 2), Math.round((c.height - ph) / 2), pw, ph);
-    if(!zoomOn) return;
+    if(!zoomOn){ drawn.zoom = ""; return; }
 
     // zoomed strip around the playhead
     var z = $("zoomline"), zd = sizeCanvas(z), zc = z.getContext("2d");
+    var zsig = [drawn.base, z.width, z.height, state.mode, accent, Math.round((t - zw[0]) / (zw[1] - zw[0]) * z.width * 2),
+                Math.round(zw[0] / (zw[1] - zw[0]) * z.width * 2)].join("|");
+    if(zsig === drawn.zoom) return;
+    drawn.zoom = zsig;
     paintRange(zc, z.width, z.height, zw[0], zw[1], zd);
     var spp = (zw[1] - zw[0]) / z.width;
     zc.fillStyle = "rgba(18,18,18,0.9)"; zc.font = "600 " + Math.round(10 * zd) + "px -apple-system, Segoe UI, sans-serif";
@@ -1283,8 +1311,8 @@
       t = K[j][0];
     }
   }
-  function tapSeek(side){
-    var d = side === "left" ? -10 : 10, t = video.currentTime;
+  function jumpBy(d){
+    var t = video.currentTime;
     var K = state.mode === "all" || state.mode === "fast" ? null : keepList();
     if(!K || !K.length) seekTo(t + d);
     else if(state.peek && t + d >= state.peek[0] && t + d <= state.peek[1]) seekTo(t + d);   // within the part being watched
@@ -1296,6 +1324,9 @@
       }
       seekTo(stepKept(K, t, d));
     }
+  }
+  function tapSeek(side){
+    jumpBy(side === "left" ? -10 : 10);
     tap.total += 10;
     var f = $("seekFlash");
     f.className = "seekflash " + side;
@@ -1356,8 +1387,8 @@
     var k = e.key;
     if(immersive() && k !== " " && k !== "h" && k !== "H") showUI();
     if(k === " "){ e.preventDefault(); togglePlay(); }
-    else if(k === "ArrowLeft"){ e.preventDefault(); if(e.shiftKey) jumpPainting(-1); else { state.peek = null; $("peekBar").hidden = true; seekTo(video.currentTime - 10); } }
-    else if(k === "ArrowRight"){ e.preventDefault(); if(e.shiftKey) jumpPainting(1); else seekTo(video.currentTime + 10); }
+    else if(k === "ArrowLeft"){ e.preventDefault(); if(e.shiftKey) jumpPainting(-1); else jumpBy(-10); }
+    else if(k === "ArrowRight"){ e.preventDefault(); if(e.shiftKey) jumpPainting(1); else jumpBy(10); }
     else if(k >= "1" && k <= "4") setMode(MODES[+k - 1]);
     else if(k === "m" || k === "M") toggleMute();
     else if(k === "f" || k === "F") toggleFull();
@@ -1380,7 +1411,10 @@
   window.addEventListener("focus", catchUp);
 
   // ------------------------------------------------------------------ start
-  BWImages.init({ video: video, toast: toast, fmt: fmt, stemOf: stemOf, helperURL: helperURL, fetchJSON: fetchJSON });
+  // a touch device (the iPad) is sent the smaller copies of the images; the PC gets the originals
+  var touchDevice = /iPad|iPhone|iPod|Android/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+  BWImages.init({ video: video, toast: toast, fmt: fmt, stemOf: stemOf, helperURL: helperURL, fetchJSON: fetchJSON,
+                  smallImages: touchDevice });
   // the controls float over the video and fade unless "Keep the controls showing" is on
   Store.get("autohide").then(function(on){ setImmersive(on !== false); });
   Store.get("zoomPin").then(function(on){ if(on) setZoomPin(true); });

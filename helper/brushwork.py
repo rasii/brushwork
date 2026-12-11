@@ -11,6 +11,7 @@ For each video it writes, in a "brushwork" folder next to the video:
 Needs ffmpeg/ffprobe on PATH and numpy.
 """
 import base64, hashlib, json, math, ntpath, os, re, shutil, subprocess, sys, threading, time, traceback
+from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, unquote
 
@@ -188,7 +189,8 @@ def same_rect(a, b, tol=4):
 def detect_layout(video, duration, log=print):
     """Main view from frames across the video; the palette inset is tracked during analysis."""
     ts = [duration * (i + 0.5) / 16 for i in range(16)]
-    frames = [f for f in (grab_small(video, t) for t in ts) if f is not None]
+    with ThreadPoolExecutor(4) as ex:              # each is its own ffmpeg; four at a time
+        frames = [f for f in ex.map(lambda t: grab_small(video, t), ts) if f is not None]
     main = find_main(frames)
     found = [find_inset(f, main) for f in frames]
     log(f"layout: main {main}; inset in sample frames: {found}")
@@ -223,6 +225,17 @@ def audio_levels(video, duration, job=None):
             job.analyze["message"] = f"listening {100 * len(db) * STEP / duration:.0f}%"
     p.wait()
     return db
+
+
+def shrink(big):
+    """The fine frame [3, H*FINE, W*FINE] averaged down to [3, H, W] -- the same numbers as
+    mean().round() (halves go to the even one), a good deal faster."""
+    if FINE != 2:
+        return big.reshape(3, H, FINE, W, FINE).mean(axis=(2, 4)).round().astype(np.int16)
+    s = big[:, ::2, ::2].astype(np.uint16)
+    s += big[:, 1::2, ::2]; s += big[:, ::2, 1::2]; s += big[:, 1::2, 1::2]
+    q, r = s >> 2, s & 3
+    return (q + (r == 3) + ((r == 2) & (q & 1))).astype(np.int16)
 
 
 def make_masks(main, inset):
@@ -406,7 +419,7 @@ def analyze(video, job=None, log=print):
             break
         big = np.frombuffer(buf, np.uint8).reshape(3, H * FINE, W * FINE).copy()
         big[0] = YLUT[big[0]]
-        fr3 = big.reshape(3, H, FINE, W, FINE).mean(axis=(2, 4)).round().astype(np.int16)
+        fr3 = shrink(big)
         fr = fr3[0]                                   # lightness, for movement
         fring.append(big); fring = fring[-(2 * HALF + 1):]
 
@@ -512,21 +525,24 @@ def prep(video, job=None, log=print):
                "-g", "25", "-keyint_min", "25", "-pix_fmt", "yuv420p",
                "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
                "-progress", "pipe:1", "-nostats", tmp]
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                             creationflags=NOWIN)
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                             errors="replace", creationflags=NOWIN)
+        said = []                                  # ffmpeg's own messages, for the log if it fails
         for line in p.stdout:
             if line.startswith("out_time_us="):
                 try:
                     job.prep["progress"] = min(0.999, int(line.split("=")[1]) / 1e6 / dur)
                 except ValueError:
                     pass
+            elif "=" not in line[:24]:             # not one of the progress report's key=value lines
+                said = (said + [line.strip()])[-6:]
         p.wait()
         if p.returncode == 0:
             os.replace(tmp, out)
             job.prep.update(state="done", progress=1.0)
             log(f"prepped copy written: {out}")
             return out
-        log(f"encoder {enc[1]} failed: {p.stderr.read()[-300:]}")
+        log(f"encoder {enc[1]} failed: {' | '.join(said)[-300:]}")
     job.prep.update(state="error", message="ffmpeg failed")
     return None
 
@@ -536,13 +552,37 @@ def busy_elsewhere(path, secs=90):
     return os.path.exists(path) and time.time() - os.path.getmtime(path) < secs
 
 
+_META = {}
+
+
+def analysis_meta(video):
+    """What the video's analysis file says about itself -- read again only when the file changes
+    (the list of videos asks about every one of them, every few seconds while processing)."""
+    a = analysis_path(video)
+    try:
+        st = os.stat(a)
+    except OSError:
+        _META.pop(a, None)
+        return None
+    key = (st.st_mtime_ns, st.st_size)
+    hit = _META.get(a)
+    if hit and hit[0] == key:
+        return hit[1]
+    try:
+        with open(a) as fh:
+            j = json.load(fh)
+        m = {"complete": bool(j.get("complete")), "version": j.get("version", 1),
+             "dur": j.get("video", {}).get("duration"), "until": j.get("analyzedUntil", 0)}
+    except Exception:
+        m = {"complete": False, "version": 0, "dur": None, "until": 0}
+    _META[a] = (key, m)
+    return m
+
+
 def analysis_complete(video):
     """Finished, and made by this version of the analysis (an older one is redone by process)."""
-    try:
-        a = json.load(open(analysis_path(video)))
-        return a.get("complete", False) and a.get("version", 1) >= VERSION
-    except Exception:
-        return False
+    m = analysis_meta(video)
+    return bool(m and m["complete"] and m["version"] >= VERSION)
 
 
 IMG_EXT = (".jpg", ".jpeg", ".png", ".webp", ".gif")
@@ -566,8 +606,9 @@ def cover_for(folder):
     """The picture that stands for a folder's painting in the list: the finished painting if
     one is named so, else the reference photo, else the first image."""
     try:
-        names = [f for f in os.listdir(folder)
-                 if f.lower().endswith(IMG_EXT) and not f.lower().endswith(".gif") and os.path.isfile(os.path.join(folder, f))]
+        with os.scandir(folder) as it:      # one look at the folder, not one per file
+            names = [e.name for e in it
+                     if e.name.lower().endswith(IMG_EXT) and not e.name.lower().endswith(".gif") and e.is_file()]
     except OSError:
         return None
     def rank(f):
@@ -672,10 +713,22 @@ def _safe(fn, video, job, log, key):
 
 # ----------------------------------------------------------------------------- server
 
+_CFG = [0.0, None]
+
+
 def load_config():
+    """The settings, read again at most every couple of seconds (they are asked for constantly)."""
+    if _CFG[1] is None or time.time() - _CFG[0] > 2:
+        _CFG[:] = [time.time(), read_config()]
+    return _CFG[1]
+
+
+def read_config():
     # network: other devices at home can stream; auto: work through videos that need analysing or
     # prepping in the background
-    cfg = {"folders": [], "port": PORT, "network": True, "auto": False, "hostPaths": {}}
+    # origins: the web pages, other than the helper's own, that may use it (the hosted viewer)
+    cfg = {"folders": [], "port": PORT, "network": True, "auto": False, "hostPaths": {},
+           "origins": ["https://*.github.io"]}
     if os.path.exists(CONFIG):
         cfg.update(json.load(open(CONFIG)))
     # the Docker container is set up through its environment (see compose.yaml)
@@ -684,6 +737,8 @@ def load_config():
         cfg["folders"] = [f for f in env["BW_FOLDERS"].split("|") if f]
     if env.get("BW_HOSTPATHS"):       # "/videos=E:/Painting demos|..." -- where they are on the PC
         cfg["hostPaths"] = dict(x.split("=", 1) for x in env["BW_HOSTPATHS"].split("|") if "=" in x)
+    if env.get("BW_ORIGINS"):
+        cfg["origins"] = [x for x in env["BW_ORIGINS"].split("|") if x]
     if env.get("BW_AUTO"):
         cfg["auto"] = env["BW_AUTO"].lower() not in ("0", "false", "no", "off")
     return cfg
@@ -800,13 +855,12 @@ class Library:
     def status(self, i):
         p = self.paths[i]
         a, pr = analysis_path(p), prepped_path(p)
-        complete, dur = False, None
-        if os.path.exists(a):
-            try:
-                j = json.load(open(a))
-                complete, dur = j.get("complete", False), j.get("video", {}).get("duration")
-            except Exception:
-                pass
+        m = analysis_meta(p)
+        # done; outdated: finished by an older version of the analysis (it still works, and
+        # processing redoes it); partial; none
+        state = "none" if m is None else "partial" if not m["complete"] else \
+                "done" if m["version"] >= VERSION else "outdated"
+        dur = m["dur"] if m else None
         job = self.jobs.get(i)
         if job and job.analyze["state"] == "elsewhere":
             try:
@@ -827,10 +881,20 @@ class Library:
             elif not busy_elsewhere(pr[:-4] + ".partial.mp4"):
                 job.prep.update(state="error", message="the other run stopped")
         return {"id": i, "name": os.path.basename(p), "folder": os.path.dirname(p), "path": p,
-                "size": os.path.getsize(p), "analysis": "done" if complete else ("partial" if os.path.exists(a) else "none"),
+                "size": os.path.getsize(p), "analysis": state, "aver": m["version"] if m else None,
                 "prepped": os.path.exists(pr), "dur": dur,
                 "job": None if not job else {"analyze": job.analyze, "prep": job.prep,
                                              "queued": i in self.queue}}
+
+    def path(self, i):
+        """The video with this id, or None (looking again once, and forgetting one that's gone)."""
+        if i not in self.paths:
+            self.scan()
+        p = self.paths.get(i)
+        if p and not os.path.exists(p):
+            self.paths.pop(i, None)
+            return None
+        return p
 
     def start(self, i, auto=False):
         with self.lock:
@@ -916,15 +980,29 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def origin_ok(self):
+        """Pages may ask the helper for things only if it served them itself, or they are the
+        hosted viewer (config "origins") -- not any web page that happens to be open in the browser."""
+        o = self.headers.get("Origin")
+        if not o:
+            return True                 # the page's own requests, and plain <img>/<video> loads
+        if urlparse(o).netloc == self.headers.get("Host"):
+            return True
+        return any(re.fullmatch(re.escape(x).replace("\\*", "[A-Za-z0-9-]+"), o) for x in load_config()["origins"])
+
     def cors(self):
-        self.send_header("Access-Control-Allow-Origin", "*")
+        o = self.headers.get("Origin")
+        if not o or not self.origin_ok():
+            return
+        self.send_header("Access-Control-Allow-Origin", o)
+        self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Private-Network", "true")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Range, Content-Type")
         self.send_header("Access-Control-Expose-Headers", "Content-Range, Content-Length, Accept-Ranges")
 
     def do_OPTIONS(self):
-        self.send_response(204); self.cors(); self.send_header("Content-Length", "0"); self.end_headers()
+        self.send_response(204 if self.origin_ok() else 403); self.cors(); self.send_header("Content-Length", "0"); self.end_headers()
 
     def send_json(self, obj, code=200):
         body = json.dumps(obj).encode()
@@ -936,11 +1014,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path); q = parse_qs(u.query)
+        if not self.origin_ok():
+            return self.send_json({"error": "not allowed from this page"}, 403)
         if u.path == "/api/process":
             i = q.get("id", [""])[0]
-            if i not in LIB.paths:
-                LIB.scan()
-            if i not in LIB.paths:
+            if not LIB.path(i):
                 return self.send_json({"error": "unknown video"}, 404)
             LIB.start(i)
             return self.send_json(LIB.status(i))
@@ -959,6 +1037,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path); q = parse_qs(u.query)
         try:
+            if not self.origin_ok() and (u.path.startswith("/api/") or u.path in ("/video", "/image", "/thumb")):
+                return self.send_json({"error": "not allowed from this page"}, 403)
             if u.path == "/api/hello":
                 return self.send_json({"app": "brushwork-helper", "version": VERSION})
             if u.path == "/api/library":
@@ -967,11 +1047,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(POS.get(q.get("key", [""])[0]) or {})
             if u.path in ("/api/status", "/api/analysis", "/video", "/api/images", "/image", "/thumb"):
                 i = q.get("id", [""])[0]
-                if i not in LIB.paths:
-                    LIB.scan()
-                if i not in LIB.paths:
+                p = LIB.path(i)
+                if not p:
                     return self.send_json({"error": "unknown video"}, 404)
-                p = LIB.paths[i]
                 if u.path == "/api/status":
                     return self.send_json(LIB.status(i))
                 if u.path == "/api/images":
@@ -987,6 +1065,9 @@ class Handler(BaseHTTPRequestHandler):
                     if n not in [im["name"] for im in images_for(p)]:
                         return self.send_json({"error": "no such image"}, 404)
                     f = os.path.join(os.path.dirname(p), n)
+                    small = os.path.join(side_dir(p), n)      # the copy of at most IPAD_IMG_MAX px
+                    if q.get("s") and os.path.isfile(small):
+                        f = small
                     return self.send_file(f, MIME.get(os.path.splitext(f)[1].lower(), "application/octet-stream"))
                 if u.path == "/api/analysis":
                     a = analysis_path(p)
@@ -1011,14 +1092,18 @@ class Handler(BaseHTTPRequestHandler):
         rng = self.headers.get("Range")
         start, end = 0, size - 1
         if rng:
-            m = re.match(r"bytes=(\d*)-(\d*)", rng)
-            if m:
-                if m.group(1):
-                    start = int(m.group(1))
-                    if m.group(2):
-                        end = min(int(m.group(2)), size - 1)
-                else:
-                    start = size - int(m.group(2))
+            m = re.match(r"bytes=(\d*)-(\d*)$", rng.strip())
+            if m and m.group(1):
+                start = int(m.group(1))
+                if m.group(2):
+                    end = min(int(m.group(2)), size - 1)
+            elif m and m.group(2):
+                start = max(0, size - int(m.group(2)))
+            if not m or not (m.group(1) or m.group(2)) or start > end:
+                self.send_response(416); self.cors()
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0"); self.end_headers()
+                return
             self.send_response(206)
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         else:
@@ -1109,16 +1194,19 @@ def main():
         vids = [target] if os.path.isfile(target) else [
             os.path.join(r, f) for r, d, fs in os.walk(target) if "brushwork" not in r.lower()
             for f in sorted(fs) if f.lower().endswith((".mp4", ".mov", ".m4v", ".mkv"))]
-        for v in vids:
-            print(f"== {v}")
+        def one(v):
             t0 = time.time()
-            if args[0] == "analyze":
-                analyze(v)
-            elif args[0] == "prep":
-                prep(v)
-            else:
-                process(v)
-            print(f"   took {(time.time() - t0) / 60:.1f} min")
+            try:
+                {"analyze": analyze, "prep": prep}.get(args[0], process)(v)
+            except Exception:
+                traceback.print_exc()
+            print(f"== {v}\n   took {(time.time() - t0) / 60:.1f} min", flush=True)
+        # a folder is worked through two videos at a time (BW_PARALLEL): one analysis keeps a
+        # core or two busy, and the PC has more
+        n = max(1, int(os.environ.get("BW_PARALLEL", 2)))
+        print(f"{len(vids)} video(s)" + (f", {n} at a time" if n > 1 and len(vids) > 1 else ""), flush=True)
+        with ThreadPoolExecutor(n) as ex:
+            list(ex.map(one, vids))
         return
     print(__doc__)
 
