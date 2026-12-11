@@ -29,7 +29,9 @@
   // pieces of a stretch (analysis version 2) are judged by the share of the canvas where paint
   // went on in that piece and stayed (pointing and gesturing score 0 or close to it)
   function pieceThreshold(strict){
-    return 0.000005 * Math.pow(10, strict * 2.4);          // 0.00002 at the default, 0.0013 at the top
+    // The default sits just under 0.00001, the smallest score the analysis records: marked by
+    // hand, 5 in 6 pieces with that score were painting (small strokes over paint already there).
+    return 0.0000018 * Math.pow(10, strict * 2.85);        // 0.0000093 at the default, 0.0013 at the top
   }
   var BRIDGE = 5;     // a dropped piece of up to this many seconds between kept ones is kept too
 

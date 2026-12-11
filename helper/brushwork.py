@@ -447,7 +447,7 @@ def analyze(video, job=None, log=print):
             lasting &= differs(L, E, cmask)
         def score(m):
             v = float((m & lasting)[cmask].mean())
-            return 0.0 if v > PIECEMAX else round(v, 5)    # that much in 5 s: the camera moved
+            return 0.0 if v > PIECEMAX else round(v, 7)    # that much in 5 s: the camera moved
         rec.append([[round(t0, 2), round(t1, 2), score(m)] for t0, t1, m in parts])
 
     def remember(C, at_i):
