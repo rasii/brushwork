@@ -17,8 +17,9 @@ from urllib.parse import urlparse, parse_qs, unquote
 
 import numpy as np
 
-VERSION = 3                                           # 2: stretches carry 5-second pieces
+VERSION = 4                                           # 2: stretches carry 5-second pieces
                                                       # 3: colour, and the canvas is watched without the palette window
+                                                      # 4: people on camera aren't painting; stretches cut short are judged
 PORT = 8777
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP_DIR = os.path.dirname(HERE)                       # the viewer's files, served at /
@@ -271,6 +272,30 @@ def border_present(fr, border):
     return (a.mean() + b.mean()) / 2 > 0.45
 
 
+def people_view(big, main, skip=None):
+    """True when the frame shows people on camera (Zoom's gallery or speaker view) and not the
+    painting. Zoom fills what the tiles leave over with pure black: whole blocks of it around
+    a few tiles, or a thin frame around one that nearly fills the picture. The camera on the
+    painting has neither inside the main view. big is the fine frame [Y, U, V]; skip is the
+    palette window, where a black sleeve can fill a good part of the picture."""
+    x0, y0, x1, y1 = (v * FINE for v in main)
+    y, u, v = (p[y0:y1, x0:x1] for p in big)
+    black = (y <= 8) & (u >= 122) & (u <= 134) & (v >= 122) & (v <= 134)
+    if skip is not None:
+        black[max(skip[1] * FINE - y0, 0):max(skip[3] * FINE - y0, 0), max(skip[0] * FINE - x0, 0):max(skip[2] * FINE - x0, 0)] = False
+    c = 8 * FINE
+    h, w = black.shape[0] // c * c, black.shape[1] // c * c
+    if h < 2 * c or w < 2 * c:
+        return False
+    if black[:h, :w].reshape(h // c, c, w // c, c).all(axis=(1, 3)).mean() > 0.08:
+        return True
+
+    def both_ends(lines):          # black lines at both ends: the frame around a single tile
+        k = 3 * FINE // 2
+        return bool(lines[:k].all() and lines[-k:].all())
+    return both_ends(black.mean(axis=0) > 0.97) or both_ends(black.mean(axis=1) > 0.97)
+
+
 def analyze(video, job=None, log=print):
     job = job or Job(video)
     os.makedirs(side_dir(video), exist_ok=True)
@@ -299,7 +324,7 @@ def analyze(video, job=None, log=print):
     frac = lambda r: None if r is None else [round(v / (W if k % 2 == 0 else H), 4) for k, v in enumerate(r)]
     res = {
         "app": "brushwork", "version": VERSION, "video": {"name": os.path.basename(video), **info},
-        "step": STEP, "layout": {"main": frac(main), "insets": []},
+        "step": STEP, "layout": {"main": frac(main), "insets": [], "people": []},
         "analyzedUntil": 0.0, "complete": False,
         "audio": {"db": db, "speechThreshold": speech_thr},
         "samples": {"canvas": [], "palette": [], "layout": []},
@@ -324,6 +349,7 @@ def analyze(video, job=None, log=print):
     ghost = None                 # where the palette window was last seen, while it can't be found
     canvas, pal, border = make_masks(main, None)
     i, last_write = 0, time.time()
+    was_people = False
     pending, quiet_n = [], 0     # stretches waiting for their check 30 s later; samples without a stretch
     history = []                 # (index, clean canvas) from quiet moments, the last couple of minutes
 
@@ -347,7 +373,8 @@ def analyze(video, job=None, log=print):
                 colour &= np.maximum(d[1], d[2]) > TC
         return light | colour
 
-    def close(st, after, after_clean=None):
+    def close(st, after, after_clean=None, cut=None):
+        """cut: the clean canvas just before the view changed, when that's what ended the stretch."""
         s_i, last_i, before, before_clean, bounds, earlier = st
         change = -1.0
         if after is not None and before is not None:
@@ -362,7 +389,11 @@ def analyze(video, job=None, log=print):
             judge(rec, before_clean, bounds, after_clean, last_i, earlier)
             remember(after_clean, i)
         elif after_clean is None:
-            settle_all()     # the camera or the layout moved: a later look would compare different views
+            # the camera or the layout moved: a later look would compare different views. What was
+            # painted up to the move can still be judged, against the canvas just before it
+            if cut is not None and before_clean is not None:
+                judge(rec, before_clean, bounds, cut, last_i, earlier)
+            settle_all()
             history.clear()
 
     def judge(rec, A0, bounds, F, last_i, E):
@@ -425,7 +456,18 @@ def analyze(video, job=None, log=print):
 
         # track the palette inset: look every 2 s; switch after 5 matching sightings in a row,
         # drop it after a minute without seeing it
-        if i % 4 == 0:
+        people = people_view(big, main, inset or ghost)
+        if people != was_people:
+            if people:
+                res["layout"]["people"].append([round(i * STEP, 1), None])
+            else:
+                res["layout"]["people"][-1][1] = round(i * STEP, 1)
+            was_people = people
+            if open_st:               # cut away to the people: judge what was painted before
+                close(open_st, None, cut=clean(fring[-6:-1]) if len(fring) >= 4 else None); open_st = None
+            else:                     # canvases from before and after the change can't be compared
+                settle_all(); history.clear()
+        if i % 4 == 0 and not people:     # (tiles of people have corners that look like the window's)
             r = find_inset(fr3, main)
             if r is not None and same_rect(r, inset):
                 misses = 0
@@ -452,7 +494,7 @@ def analyze(video, job=None, log=print):
                     pal = border = None
                     res["layout"]["insets"].append([round(i * STEP, 1), None])
 
-        ok = inset is not None and border_present(fr3, border)     # the palette window is showing
+        ok = inset is not None and not people and border_present(fr3, border)     # the palette window is showing
         if prev is None:
             cf = pf = 0.0
         else:
@@ -465,9 +507,9 @@ def analyze(video, job=None, log=print):
 
         # with the palette window known, a hand over its border means he's at the palette;
         # without it (hidden, or a close-up) the canvas is still watched
-        active = (ok if inset is not None else True) and C_ACT < cf <= 0.3
-        if cf > 0.3 and open_st:                     # camera moved: close without judging
-            close(open_st, None); open_st = None
+        # a lot of the picture moving at once is the camera being moved, or his hand close to the
+        # lens: the stretch runs on either way, and its pieces tell the two apart
+        active = not people and (ok if inset is not None else True) and cf > C_ACT
         if active:
             if open_st is None:
                 open_st = [i, i, ring[-2] if len(ring) >= 2 else None,
@@ -481,8 +523,8 @@ def analyze(video, job=None, log=print):
         if open_st and i - HALF > open_st[0] and (i - HALF - open_st[0]) % PIECE == 0:
             open_st[4].append((i - HALF, clean(fring)))
         # long quiet spells give second looks too
-        quiet_n = 0 if open_st else quiet_n + 1
-        if quiet_n >= 2 * HALF + 1 and i % PIECE == 0:
+        quiet_n = 0 if open_st or people else quiet_n + 1
+        if quiet_n >= 2 * HALF + 1 and i % PIECE == 0 and not people:
             remember(clean(fring), i)
 
         ring.append(fr); ring = ring[-4:]
@@ -500,6 +542,8 @@ def analyze(video, job=None, log=print):
     settle_all(clean(fring[-(GAP + 1):]) if fring else None)
     if open_st:
         close(open_st, None)
+    if was_people:
+        res["layout"]["people"][-1][1] = round(i * STEP, 1)
     res["analyzedUntil"] = round(i * STEP, 1)
     res["complete"] = True
     write_json(out, res)

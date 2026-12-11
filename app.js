@@ -298,7 +298,7 @@
       var outdated = v.analysis === "outdated";
       $("processTitle").textContent = v.name;
       $("processWhat").textContent = v.analysis === "done" ? "It's analysed but has no prepped copy yet." :
-        outdated ? "Its analysis was made by an older version of Brushwork, which missed some painting. " +
+        outdated ? "Its analysis was made by an older version of Brushwork, which judged painting less well. " +
                    "Redoing it takes about 15 minutes for a 3-hour session; meanwhile it plays with the skipping it has now." :
         v.analysis === "partial" ? "Its analysis isn't finished." :
         "It hasn't been analysed or prepped yet.";

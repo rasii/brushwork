@@ -165,9 +165,12 @@ sits in a corner picture-in-picture, a webcam strip at the side. The helper:
 - finds the main view, and tracks the palette inset in any corner (it moves between
   sessions and sometimes within one) by its straight border lines, in lightness or colour
   (late in a painting a light palette can sit in front of an equally light background);
-  time without it (the gallery view at the start, a screen share, a close-up) is "other
-  views", but the canvas is still watched then, leaving out where the inset last was, so
-  touch-ups and signing shown without the palette still count as painting;
+  time without it (a screen share, a close-up) is "other views", but the canvas is still
+  watched then, leaving out where the inset last was, so touch-ups and signing shown
+  without the palette still count as painting;
+- tells when the recording shows people instead of the painting (Zoom's gallery or speaker
+  view, at the start, the end and during questions) by the pure black Zoom puts around
+  the tiles, and never counts that as painting;
 - measures motion over the canvas (minus the inset) and over the palette, at 2 frames a
   second, 384×216;
 - groups canvas motion into stretches and splits each stretch into 5-second pieces, then
@@ -178,9 +181,11 @@ sits in a corner picture-in-picture, a webcam strip at the side. The helper:
   the hue but not how light it is still counts). So pointing and gesturing, a brush resting on the
   panel, and a hand held still don't count as painting, and the parts of a long stretch
   that were only talking with the hands over the canvas are skipped. Small camera shakes
-  and lighting shifts are allowed for, and a zoom or pan isn't taken for paint. (Analyses
-  from before v1.26 miss painting where the palette inset is hidden or hard to make out;
-  the viewer still reads them, and **Process a folder** redoes them);
+  and lighting shifts are allowed for, and a zoom or pan isn't taken for paint. A stretch
+  that ends because the view changed is judged on what was painted up to then. (Analyses
+  from before v1.29 count people on camera as painting, and ones from before v1.26 miss
+  painting where the palette inset is hidden; the viewer still reads them and marks them
+  "analysis out of date", and **Process a folder** redoes them);
 - measures loudness every half second for talking (Zoom silences the room between
   phrases, so speech stands out clearly).
 
