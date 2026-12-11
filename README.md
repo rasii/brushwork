@@ -37,6 +37,17 @@ playhead. Drag the strip like a tape (left goes forward, right goes back) to scr
 to jump to that spot. It closes again a moment after you let go; **Keep the zoomed timeline
 showing** in the **⋯** menu leaves it up.
 
+**Marking:** when the app has a part wrong, the flag button (or **P** / **N**) marks what you're
+watching as painting or not painting: the last 10 seconds and the next 5, as far as that part
+of the timeline runs; pressing again further on extends it. **U** undoes the last mark. Marks
+take effect at once, show as a green or red line along the top of the timeline, and are counted
+in Time split. **Review the uncertain parts** (**R**) plays up to 20 five-second parts the
+analysis was least sure of, one at a time, and asks painting or not (**S** skips one, **Esc**
+stops), then puts you back where you were. With the helper, marks are saved beside the analysis
+as `<video>.brushwork.marks.json`: they survive the analysis being redone, are shared by every
+device, and are the answer key for checking changes to the analysis. Without it they stay on
+the device.
+
 **Jumping:** double-tap (or double-click) the right side of the video to jump forward 10 s,
 the left side to jump back; each further quick tap adds another 10 s. The arrow keys do the
 same. In the skipping modes a jump counts only time you'd watch, so jumping back from the start

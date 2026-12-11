@@ -80,6 +80,14 @@
       <span id="peekText">Watching a part that's normally skipped</span>
       <button class="text-btn" id="peekStop">Back to skipping</button>
     </div>
+    <div class="peek review" id="reviewBar" hidden>
+      <span id="reviewText"></span>
+      <button class="text-btn yes" id="reviewYes" title="Painting (P)">Painting</button>
+      <button class="text-btn no" id="reviewNo" title="Not painting (N)">Not painting</button>
+      <button class="text-btn" id="reviewAgain" title="Play it again (R)">Again</button>
+      <button class="text-btn" id="reviewSkip" title="Not sure: skip it (S)">Skip</button>
+      <button class="text-btn" id="reviewDone" title="Stop reviewing (Esc)">Done</button>
+    </div>
     <div class="status" id="statusBar" hidden></div>
     <div class="holdbadge" id="holdBadge" hidden></div>
     <div class="seekflash" id="seekFlash" hidden></div>
@@ -133,6 +141,18 @@
       </span>
       <button class="icon-btn" id="skippedBtn" title="Watch the part skipped just before this (W)" aria-label="Watch the skipped part">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/></svg></button>
+      <span class="pop-anchor">
+        <button class="icon-btn" id="markBtn" title="Mark this part as painting or not" aria-label="Mark this part" aria-haspopup="true">
+          <svg viewBox="0 0 24 24"><path d="M6 21V4M6 5h11l-2.5 4L17 13H6"/></svg></button>
+        <div class="menu up" id="markMenu" hidden>
+          <button id="markYes"><span><i class="sw markyes"></i>This is painting</span><kbd>P</kbd></button>
+          <button id="markNo"><span><i class="sw markno"></i>This isn't painting</span><kbd>N</kbd></button>
+          <button id="markUndo"><span>Undo the last mark</span><kbd>U</kbd></button>
+          <button id="markClear"><span>Remove the mark here</span></button>
+          <hr>
+          <button id="markReview"><span>Review the uncertain parts…</span><kbd>R</kbd></button>
+        </div>
+      </span>
       <button class="icon-btn" id="imgBtn" title="Images (I)" aria-label="Images">
         <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m21 17-5-5-8 7"/></svg></button>
       <button class="icon-btn" id="muteBtn" title="Mute (M)" aria-label="Mute">
@@ -156,6 +176,8 @@
             <span><i class="sw idle"></i>Other</span>
             <span><i class="sw talk"></i>Talking (the line underneath)</span>
             <span><i class="sw skip"></i>Skipped in this mode</span>
+            <span><i class="sw markyes"></i>Marked by you as painting</span>
+            <span><i class="sw markno"></i>Marked by you as not painting</span>
           </div>
         </div>
       </span>
@@ -318,6 +340,9 @@
       <tr><td>1 2 3 4</td><td>Everything · Painting · Painting + talking · Fast-forward</td></tr>
       <tr><td>W</td><td>Watch the skipped part you're next to</td></tr>
       <tr><td>Esc</td><td>Back to skipping</td></tr>
+      <tr><td>P · N</td><td>Mark what you're watching as painting · not painting</td></tr>
+      <tr><td>U</td><td>Undo the last mark</td></tr>
+      <tr><td>R</td><td>Review the parts the analysis was least sure of (then P, N, S to skip, R again, Esc to stop)</td></tr>
       <tr><td>&lt; / &gt;</td><td>Slower / faster</td></tr>
       <tr><td>Double-click</td><td>On the left / right of the video: back / forward 10 s (double-tap on a touch screen)</td></tr>
       <tr><td>I · O</td><td>Image window · Image full screen</td></tr>

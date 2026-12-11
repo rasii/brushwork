@@ -62,6 +62,30 @@ def redo_path(video):
     return os.path.join(side_dir(video), stem(video) + ".brushwork.redo.json")
 
 
+def marks_path(video):
+    """What the viewer was told by hand: [start, end, 1 painting | 0 not, when marked] for parts
+    of the video. They override the analysis there, survive it being redone, and are the answer
+    key for checking changes to the analysis."""
+    return os.path.join(side_dir(video), stem(video) + ".brushwork.marks.json")
+
+
+def read_marks(video):
+    try:
+        with open(marks_path(video), encoding="utf-8") as f:
+            return json.load(f).get("marks", [])
+    except Exception:
+        return []
+
+
+def clean_marks(raw):
+    out = []
+    for m in raw[:5000]:
+        a, b = round(float(m[0]), 2), round(float(m[1]), 2)
+        if b > a >= 0:
+            out.append([a, b, 1 if m[2] else 0, int(m[3]) if len(m) > 3 else 0])
+    return sorted(out)
+
+
 def prepped_path(video):
     return os.path.join(side_dir(video), stem(video) + " (prepped).mp4")
 
@@ -1066,6 +1090,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": "unknown video"}, 404)
             LIB.start(i)
             return self.send_json(LIB.status(i))
+        if u.path == "/api/marks":
+            p = LIB.path(q.get("id", [""])[0])
+            if not p:
+                return self.send_json({"error": "unknown video"}, 404)
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                marks = clean_marks(json.loads(self.rfile.read(min(n, 1 << 20)) or b"{}")["marks"])
+            except Exception:
+                return self.send_json({"error": "bad marks"}, 400)
+            os.makedirs(side_dir(p), exist_ok=True)
+            write_json(marks_path(p), {"app": "brushwork", "video": os.path.basename(p), "marks": marks})
+            return self.send_json({"marks": marks})
         if u.path == "/api/position":
             try:
                 n = int(self.headers.get("Content-Length") or 0)
@@ -1089,7 +1125,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(LIB.scan())
             if u.path == "/api/position":
                 return self.send_json(POS.get(q.get("key", [""])[0]) or {})
-            if u.path in ("/api/status", "/api/analysis", "/video", "/api/images", "/image", "/thumb"):
+            if u.path in ("/api/status", "/api/analysis", "/api/marks", "/video", "/api/images", "/image", "/thumb"):
                 i = q.get("id", [""])[0]
                 p = LIB.path(i)
                 if not p:
@@ -1098,6 +1134,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(LIB.status(i))
                 if u.path == "/api/images":
                     return self.send_json(images_for(p))
+                if u.path == "/api/marks":
+                    return self.send_json({"marks": read_marks(p)})
                 if u.path == "/thumb":      # the picture for this video's folder, small
                     c = cover_for(os.path.dirname(p))
                     t = thumb(c) if c else None

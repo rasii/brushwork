@@ -83,6 +83,62 @@
     return out;
   }
 
+  // ranges with [a, b] cut out
+  function cutRange(list, a, b){
+    var out = [];
+    list.forEach(function(r){
+      if(r[1] <= a || r[0] >= b){ out.push(r); return; }
+      if(r[0] < a) out.push([r[0], a]);
+      if(r[1] > b) out.push([b, r[1]]);
+    });
+    return out;
+  }
+
+  // Marks made by hand, [start, end, 1 painting | 0 not painting, when]. Adding one replaces
+  // whatever earlier marks said about the same seconds; neighbours that say the same join up.
+  function addMark(marks, a, b, v, at){
+    var out = [];
+    (marks || []).forEach(function(m){
+      if(m[1] <= a || m[0] >= b){ out.push(m); return; }
+      if(m[0] < a) out.push([m[0], a, m[2], m[3]]);
+      if(m[1] > b) out.push([b, m[1], m[2], m[3]]);
+    });
+    if(v != null) out.push([a, b, v ? 1 : 0, at || 0]);
+    out.sort(function(x, y){ return x[0] - y[0]; });
+    var joined = [];
+    out.forEach(function(m){
+      var last = joined[joined.length - 1];
+      if(last && last[2] === m[2] && m[0] - last[1] <= 0.5){ last[1] = Math.max(last[1], m[1]); last[3] = Math.max(last[3], m[3]); }
+      else joined.push(m.slice());
+    });
+    return joined;
+  }
+
+  // The parts worth asking about: 5-second pieces whose score is closest to the line between
+  // painting and not, a few the analysis never judged, spread out and not yet marked.
+  function reviewList(A, settings, marks, count){
+    var strict = settings && settings.strict != null ? settings.strict : DEFAULTS.strict;
+    var bar = pieceThreshold(strict), until = A.complete ? A.video.duration : (A.analyzedUntil || 0), cand = [];
+    function marked(a, b){ return (marks || []).some(function(m){ return m[0] < b && m[1] > a; }); }
+    (A.stretches || []).forEach(function(s){
+      if(s[1] > until) return;
+      var pieces = s[3] && s[3].length ? s[3] : [[s[0], s[1], null]];
+      pieces.forEach(function(p){
+        var len = p[1] - p[0];
+        if(len < 2 || len > 12 || marked(p[0], p[1])) return;
+        var doubt = p[2] == null ? 0.3 : p[2] <= 0 ? 1.6 : Math.abs(Math.log(p[2] / bar) / Math.LN10);
+        cand.push({ t0: p[0], t1: p[1], doubt: doubt });
+      });
+    });
+    cand.sort(function(x, y){ return x.doubt - y.doubt; });
+    var picked = [];
+    for(var i = 0; i < cand.length && picked.length < (count || 20); i++){
+      var c = cand[i];
+      if(picked.every(function(p){ return c.t0 - p.t1 > 20 || p.t0 - c.t1 > 20; })) picked.push(c);
+    }
+    return picked.sort(function(x, y){ return x.t0 - y.t0; });
+  }
+
   function total(ranges){ return ranges.reduce(function(s, r){ return s + r[1] - r[0]; }, 0); }
 
   // talking threshold from the recording itself: well below the typical loudness of
@@ -98,7 +154,7 @@
     return (A._sthr = Math.max(-55, Math.min(-25, med - 16)));
   }
 
-  function derive(A, settings){
+  function derive(A, settings, marks){
     var o = {};
     for(var k in DEFAULTS) o[k] = (settings && settings[k] != null) ? settings[k] : DEFAULTS[k];
     var step = A.step || 0.5;
@@ -136,6 +192,11 @@
       if(unknown ? o.strict < 0.5 : s[2] >= thr) add(s[0], s[1]);
     });
     paintRanges = mergeRanges(paintRanges, 1.5);
+    // what was marked by hand overrides the analysis
+    marks = (marks || []).filter(function(m){ return m[1] > m[0]; });
+    marks.forEach(function(m){ if(!m[2]) paintRanges = cutRange(paintRanges, m[0], m[1]); });
+    marks.forEach(function(m){ if(m[2]) paintRanges = cutRange(paintRanges, m[0], m[1]).concat([[m[0], Math.min(m[1], dur)]]); });
+    if(marks.length) paintRanges = mergeRanges(paintRanges, 0);
     var paint = new Uint8Array(n);
     paintRanges.forEach(function(r){
       for(var j = Math.floor(r[0] / step); j < Math.min(n, Math.ceil(r[1] / step)); j++) paint[j] = 1;
@@ -174,7 +235,7 @@
     stats.kept.fast = stats.kept.talk + (dur - stats.kept.talk) / o.fastRate;
 
     return { step: step, n: n, until: until, cat: cat, speech: speech, keep: keep, stats: stats,
-             paintRanges: paintRanges, settings: o };
+             paintRanges: paintRanges, settings: o, marks: marks };
   }
 
   // index of the range containing t, or −(insertion point) − 1
@@ -190,5 +251,5 @@
   }
 
   root.BW = { CAT: CAT, DEFAULTS: DEFAULTS, derive: derive, findRange: findRange, total: total,
-              changeThreshold: changeThreshold, pieceThreshold: pieceThreshold };
+              changeThreshold: changeThreshold, pieceThreshold: pieceThreshold, addMark: addMark, reviewList: reviewList };
 })(typeof self !== "undefined" ? self : this);

@@ -18,6 +18,9 @@
     A: null,               // analysis file contents
     D: null,               // derived timeline
     peek: null,            // [start, end] of a skipped part being watched
+    marks: [],             // parts marked by hand: [start, end, 1 painting | 0 not, when]
+    marksUndo: [],         // the marks as they were before each change
+    review: null,          // { list, i, back } while the uncertain parts are being asked about
     seeking: false,
     userMuted: false,
     rateCap: null,         // highest playback rate the browser accepted
@@ -147,6 +150,7 @@
     if(video.src){ var old = video.src; video.removeAttribute("src"); video.load(); if(old.indexOf("blob:") === 0) URL.revokeObjectURL(old); }
     BWImages.close();
     state.session = null; state.A = null; state.D = null; state.peek = null;
+    state.review = null; $("reviewBar").hidden = true; state.marks = []; state.marksUndo = [];
     $("player").hidden = true; $("library").hidden = false;
     $("pictureModal").classList.remove("show");
     closeMenus();
@@ -361,6 +365,7 @@
 
   function openPlayer(sess, src, A){
     state.session = sess; state.A = A; state.peek = null; state.rateCap = null; state.ffCap = null;
+    state.marks = []; state.marksUndo = []; state.review = null; $("reviewBar").hidden = true;
     $("library").hidden = true; $("player").hidden = false;
     document.body.classList.add("in-player");
     $("pTitle").textContent = sess.nice || stemOf(sess.name);
@@ -383,6 +388,7 @@
           if(sess.source === "file") toast("No analysis for this video — it plays in full", 3500);
         }
         rederive();
+        loadMarks(sess, saved);
         BWImages.open(sess, state.pendingImages); state.pendingImages = null;
         // where you were: this device's place, or the helper's if another device saved one since
         var pos = saved && saved.position || 0, posAt = saved && (saved.posAt || saved.updated) || 0, other = false;
@@ -403,7 +409,7 @@
 
   function rederive(){
     if(!state.A) return;
-    state.D = BW.derive(state.A, state.settings);
+    state.D = BW.derive(state.A, state.settings, state.marks);
     drawBase();
     updateKept();
     updateModeButtons();
@@ -495,6 +501,7 @@
 
   function tick(){
     var D = state.D, t = video.currentTime;
+    if(state.review){ reviewTick(t); updateTime(); return; }
     if(!video.paused && !state.seeking && D){
       var K = keepList(), inGap = false;
       if(state.mode === "all") setRate(baseRate());
@@ -597,7 +604,7 @@
 
   function saveSession(now){
     var s = state.session;
-    if(!s || !s.key || !video.src || video.readyState < 1) return;
+    if(!s || !s.key || !video.src || video.readyState < 1 || state.review) return;   // (a review isn't your place)
     state.lastSave = Date.now();
     // read the place now: closing the video unloads it before the saved record comes back
     var t = video.currentTime, A = state.A;
@@ -614,6 +621,7 @@
   }
 
   function togglePlay(){
+    if(state.review){ if(video.paused) reviewPlay(); else video.pause(); return; }
     if(video.paused){
       // starting inside a skipped part: jump to the next kept part first (unless peeking)
       var g = state.mode !== "all" && state.mode !== "fast" && !state.peek ? gapAround(video.currentTime) : null;
@@ -669,6 +677,132 @@
     state.peek = g; $("peekBar").hidden = false;
     seekTo(g[0]);
   }
+
+  // ------------------------------------------------------------------ marking by hand
+  function loadMarks(sess, saved){
+    var got = function(list){
+      if(state.session !== sess || !Array.isArray(list)) return;
+      state.marks = list; state.marksUndo = [];
+      if(list.length) rederive();
+    };
+    if(sess.source === "helper" && state.helper != null)
+      fetchJSON(helperURL("/api/marks?id=" + sess.id)).then(function(r){ got(r.marks); }).catch(function(){});
+    else got(saved && saved.marks || []);
+  }
+  function saveMarks(){
+    var s = state.session, marks = state.marks; if(!s) return;
+    if(s.source === "helper" && state.helper != null){
+      fetchJSON(helperURL("/api/marks?id=" + s.id), { method: "POST", body: JSON.stringify({ marks: marks }) })
+        .catch(function(){ toast("Couldn't save that mark on the PC", 3000); });
+    } else if(s.key){
+      Store.getSession(s.key).then(function(saved){
+        saved = saved || { key: s.key, name: s.name, source: s.source };
+        saved.marks = marks; Store.putSession(saved);
+      });
+    }
+  }
+  function setMarks(marks){
+    state.marksUndo.push(state.marks); if(state.marksUndo.length > 50) state.marksUndo.shift();
+    state.marks = marks;
+    saveMarks(); rederive();
+  }
+  // Mark what's being watched: the last 10 seconds and the next 5, as far as that part of the
+  // timeline (painting, or not) runs. Pressing again further on extends the mark.
+  function markHere(v){
+    var D = state.D; if(!D || !state.session) return;
+    if(state.review) return answerReview(v);
+    var t = video.currentTime, step = D.step, i = Math.min(D.n - 1, Math.floor(t / step));
+    var is = function(j){ return D.cat[j] === CAT.PAINT; }, here = is(i), a = i, b = i;
+    while(a > 0 && is(a - 1) === here && (i - a) * step < 10) a--;
+    while(b < D.n - 1 && is(b + 1) === here && (b - i) * step < 5) b++;
+    var t0 = a * step, t1 = Math.min(D.stats.duration, (b + 1) * step);
+    setMarks(BW.addMark(state.marks, t0, t1, v, Date.now()));
+    toast("Marked " + fmt(t0) + " to " + fmt(t1) + " as " + (v ? "painting" : "not painting") + " \u00B7 U undoes it", 2600);
+  }
+  function undoMark(){
+    if(!state.marksUndo.length) return toast("Nothing to undo");
+    state.marks = state.marksUndo.pop();
+    saveMarks(); rederive();
+    toast("Mark undone");
+  }
+  function clearMarkHere(){
+    var t = video.currentTime, hit = state.marks.filter(function(m){ return m[0] <= t && t < m[1]; })[0];
+    if(!hit) return toast("Nothing is marked here");
+    setMarks(BW.addMark(state.marks, hit[0], hit[1], null));
+    toast("Mark removed");
+  }
+  $("markYes").addEventListener("click", function(){ markHere(1); });
+  $("markNo").addEventListener("click", function(){ markHere(0); });
+  $("markUndo").addEventListener("click", undoMark);
+  $("markClear").addEventListener("click", clearMarkHere);
+  $("markReview").addEventListener("click", startReview);
+
+  // The quick review: the parts the analysis was least sure of, played one at a time.
+  function startReview(){
+    if(state.review || !state.A || !state.D) return;
+    var list = BW.reviewList(state.A, state.settings, state.marks, 20);
+    if(!list.length) return toast(state.A.stretches && state.A.stretches.length ? "Nothing left to review in this video" : "This video hasn't been analysed yet", 2600);
+    state.review = { list: list, i: 0, done: 0, back: video.currentTime };
+    state.peek = null; $("peekBar").hidden = true;
+    $("reviewBar").hidden = false;
+    showReview();
+  }
+  function reviewSpan(){ var c = state.review.list[state.review.i]; return [Math.max(0, c.t0 - 2), c.t1 + 1]; }
+  function showReview(){
+    var R = state.review;
+    $("reviewText").textContent = (R.i + 1) + " of " + R.list.length + " \u00B7 Is he painting here?";
+    R.ended = false;
+    seekTo(reviewSpan()[0]);
+    video.play().catch(function(){});
+  }
+  function reviewPlay(){
+    var sp = reviewSpan();
+    if(state.review.ended || video.currentTime >= sp[1] - 0.1 || video.currentTime < sp[0] - 1){ state.review.ended = false; seekTo(sp[0]); }
+    video.play().catch(function(){});
+  }
+  function reviewTick(t){
+    var R = state.review, sp = reviewSpan();
+    if(state.seeking) return;
+    if(!video.paused){
+      setRate(baseRate());
+      if(t >= sp[1]){ R.ended = true; video.pause(); }
+    }
+  }
+  function nextReview(){
+    var R = state.review;
+    if(++R.i >= R.list.length) return endReview();
+    showReview();
+  }
+  function answerReview(v){
+    var R = state.review, c = R.list[R.i];
+    setMarks(BW.addMark(state.marks, c.t0, c.t1, v, Date.now()));
+    R.done++;
+    nextReview();
+  }
+  function endReview(){
+    var R = state.review; if(!R) return;
+    state.review = null; $("reviewBar").hidden = true;
+    video.pause();
+    seekTo(R.back);
+    toast(R.done ? "Marked " + R.done + (R.done === 1 ? " part" : " parts") + " \u00B7 back where you were" : "Back where you were", 2600);
+  }
+  function reviewKey(e){
+    var k = e.key.toLowerCase();
+    if(k === "p") answerReview(1);
+    else if(k === "n") answerReview(0);
+    else if(k === "s") nextReview();
+    else if(k === "r"){ state.review.ended = true; reviewPlay(); }
+    else if(k === "escape") endReview();
+    else if(k === " "){ e.preventDefault(); togglePlay(); }
+    else if(k === "u") undoMark();
+    else return k === "arrowleft" || k === "arrowright";      // jumping around would leave the part being asked about
+    return true;
+  }
+  $("reviewYes").addEventListener("click", function(){ answerReview(1); });
+  $("reviewNo").addEventListener("click", function(){ answerReview(0); });
+  $("reviewSkip").addEventListener("click", nextReview);
+  $("reviewAgain").addEventListener("click", function(){ state.review.ended = true; reviewPlay(); });
+  $("reviewDone").addEventListener("click", endReview);
 
   function setMode(m){
     state.mode = m;
@@ -774,7 +908,16 @@
         ctx.fillRect(Math.floor(x0), 0, Math.max(1, Math.ceil(x1 - x0)), barH);
       }
     }
+    // what's been marked by hand: a line along the top, green for painting, red for not
+    var mh = Math.max(2, Math.round(2.5 * dpr));
+    (D.marks || []).forEach(function(m){
+      if(m[1] <= t0 || m[0] >= t1) return;
+      var a = Math.max(0, (m[0] - t0) / spp), b = Math.min(w, (m[1] - t0) / spp);
+      ctx.fillStyle = m[2] ? MARK_YES : MARK_NO;
+      ctx.fillRect(Math.floor(a), 0, Math.max(Math.round(2 * dpr), Math.ceil(b - a)), mh);
+    });
   }
+  var MARK_YES = "#62c46b", MARK_NO = "#e0574f";
 
   function drawBase(){
     var c = $("timeline");
@@ -951,6 +1094,11 @@
       (s.offview > 1 ? ' "Other views" is time without the painting layout, like the Zoom gallery at the start.' : '') + '</p>';
     html += '<p class="hint">Length in each mode — Painting: ' + fmtLong(s.kept.paint) + ' · Painting + talking: ' +
       fmtLong(s.kept.talk) + ' · Fast-forward: ' + fmtLong(s.kept.fast) + '</p>';
+    var mk = state.marks, yes = 0, no = 0;
+    mk.forEach(function(m){ if(m[2]) yes += m[1] - m[0]; else no += m[1] - m[0]; });
+    html += '<p class="hint">' + (mk.length ? "Marked by you: " + fmtLong(yes) + " as painting, " + fmtLong(no) + " as not painting (" +
+      mk.length + (mk.length === 1 ? " mark" : " marks") + "). They show as green and red lines along the top of the timeline."
+      : "Nothing marked by you in this video yet. The flag button marks the part you're watching as painting or not.") + '</p>';
     $("statsBody").innerHTML = html;
   }
 
@@ -1206,7 +1354,7 @@
 
   // menus that open from a button: the "more" menu and what to watch
   function closeMenus(){ document.querySelectorAll(".menu").forEach(function(m){ m.hidden = true; }); }
-  [["menuBtn", "menu"], ["modeBtn", "modeMenu"]].forEach(function(p){
+  [["menuBtn", "menu"], ["modeBtn", "modeMenu"], ["markBtn", "markMenu"]].forEach(function(p){
     $(p[0]).addEventListener("click", function(){
       var m = $(p[1]), open = m.hidden;
       closeMenus(); m.hidden = !open;
@@ -1385,6 +1533,7 @@
     if(match){ if(e.key === "Escape"){ endMatch(); $("pictureModal").classList.add("show"); } return; }
     if(document.querySelector(".modal.show")){ if(e.key === "Escape") document.querySelector(".modal.show").classList.remove("show"); return; }
     var k = e.key;
+    if(state.review && reviewKey(e)) return;
     if(immersive() && k !== " " && k !== "h" && k !== "H") showUI();
     if(k === " "){ e.preventDefault(); togglePlay(); }
     else if(k === "ArrowLeft"){ e.preventDefault(); if(e.shiftKey) jumpPainting(-1); else jumpBy(-10); }
@@ -1393,6 +1542,10 @@
     else if(k === "m" || k === "M") toggleMute();
     else if(k === "f" || k === "F") toggleFull();
     else if(k === "w" || k === "W") peekPrevious();
+    else if(k === "p" || k === "P") markHere(1);
+    else if(k === "n" || k === "N") markHere(0);
+    else if(k === "u" || k === "U") undoMark();
+    else if(k === "r" || k === "R") startReview();
     else if(k === "d" || k === "D") toggleDiag();
     else if(k === "Escape"){ if(state.peek) stopPeek(); else if(document.body.classList.contains("fs")) toggleFull(); }
     else if(k === "c" || k === "C") setImmersive(!immersive());
