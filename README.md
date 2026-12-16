@@ -67,8 +67,8 @@ out. It remembers where it was and how it was zoomed for each video, and stays p
 nearest corner when the video goes full screen or back. The arrows switch
 images; the expand button (or **O**) shows one full screen and pauses the video until you
 close it. The camera button (or **G**) saves the current video frame as an image, and the
-**+** adds images from the device. On the PC every image in the video's folder is listed,
-that session's own ("Session 1 …") first; processing a video also copies them, scaled to at
+**+** adds images from the device. On the PC every image right in the painting's folder is
+listed, that session's own ("Session 1 …") first (ones you move into a subfolder are left out); processing a video also copies them, scaled to at
 most 4096 px, into its `brushwork` folder for the iPad.
 
 **Video effects:** saturation, contrast, brightness, warmth and tint, to bring the
@@ -99,9 +99,11 @@ Analysing a 3-hour session takes about 15 minutes; prepping about 20 (they run t
 
 ## On the PC
 
-1. Put your video folders in `helper/config.json` (copy `config.example.json`).
+1. Make one folder for all your paintings, with a folder in it for each painting (its videos and
+   images), and put its path in `helper/config.json` (copy `config.example.json`).
 2. Double-click **Brushwork Helper.bat**. It opens the viewer at http://127.0.0.1:8777/ and
-   lists your videos, one card per folder (painting) with its sessions underneath. The card's
+   lists your videos, one card per folder (painting) with its sessions underneath. A folder
+   with only images so far gets a card too, which opens them full screen, subfolders included. The card's
    picture is the folder's finished painting if an image there is named so ("final",
    "finished", "FNL"), else its reference photo, else its first image; names are shown tidied
    (without the folder's name repeated, "(1080p)" and the like). Opening one that hasn't been analysed and prepped asks first, then
@@ -132,13 +134,14 @@ The helper can instead run in Docker Desktop, with no window: it starts with Doc
 itself if it stops, and works through new videos (and analyses made by an older version) in the
 background, one at a time.
 
-1. Copy `.env.example` to `.env` and set `VIDEOS` to your video folder.
+1. Copy `.env.example` to `.env` and set `VIDEOS` to the folder that holds your paintings' folders.
 2. In this folder: `docker compose up -d --build`
 
 The viewer is at http://127.0.0.1:8777/ as before (**Brushwork Helper.bat** just opens it), and
 **Process a folder.bat** hands folders to the container. The project folder is mapped into the
 container, so after an update `docker compose restart` is enough; saved places stay in
-`helper/positions.json`, shared with the plain helper. An NVIDIA card is used for
+`helper/positions.json`, shared with the plain helper. (If you move or rename the folders, change
+`VIDEOS` and run `docker compose up -d`; saved places find their videos again by name and length.) An NVIDIA card is used for
 the prepped copies when Docker can reach it (Docker Desktop with WSL 2 and a current driver);
 without one they are made on the CPU. Set `AUTO=0` in `.env` to process videos only when you open them.
 

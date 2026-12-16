@@ -162,6 +162,16 @@
   var winView, fullView, saveTimer = null;
   var IMG_RE = /\.(jpe?g|png|webp|gif|heic)$/i;
 
+  // an image from a subfolder is listed as "more photos/Sketch.jpg"; shown without folder or extension
+  function baseOf(name){ return name.slice(name.lastIndexOf("/") + 1); }
+  function labelOf(name){ return baseOf(name).replace(/\.[^.]+$/, ""); }
+  function fromHelper(s, list){
+    return list.map(function(im){
+      return { name: im.name, session: im.session, saved: false,
+               url: H.helperURL("/image?id=" + s.id + "&n=" + encodeURIComponent(im.name) + (H.smallImages ? "&s=1" : "")) };
+    });
+  }
+
   function defaultUI(){ return { open: false, geo: { x: 0.66, y: 0.05, w: 0.32, h: 0.45 }, cur: null, views: {} }; }
 
   function init(hooks){
@@ -211,10 +221,7 @@
       if(sess !== s) return;
       var rec = r[1] || {};
       ui = Object.assign(defaultUI(), rec.imgUI || {});
-      items = r[0].map(function(im){
-        return { name: im.name, session: im.session, saved: false,
-                 url: H.helperURL("/image?id=" + s.id + "&n=" + encodeURIComponent(im.name) + (H.smallImages ? "&s=1" : "")) };
-      });
+      items = fromHelper(s, r[0]);
       return loadSaved(rec.imgs || []);
     }).then(function(){
       if(sess !== s) return;
@@ -226,9 +233,21 @@
     });
   }
 
+  // a painting's images on their own, full screen, from the list (no video open)
+  function openGallery(id, name){
+    close();
+    var s = sess = { source: "helper", id: id, name: name, gallery: true };
+    H.fetchJSON(H.helperURL("/api/images?id=" + id)).then(function(list){
+      if(sess !== s) return;
+      items = fromHelper(s, list);
+      sortItems();
+      if(items.length) openFull(0); else { close(); H.toast("No pictures in this folder"); }
+    }).catch(function(){ if(sess === s){ close(); H.toast("Couldn't get the pictures from the PC", 3000); } });
+  }
+
   function loadSaved(list){
     var have = {};
-    items.forEach(function(it){ have[it.name] = 1; });
+    items.forEach(function(it){ have[baseOf(it.name)] = 1; });
     return Promise.all(list.map(function(ref){
       if(have[ref.name]) return null;
       return Store.getImage(ref.id).then(function(rec){
@@ -252,6 +271,8 @@
       var ka = a.grab ? 2 : a.session ? 0 : 1, kb = b.grab ? 2 : b.session ? 0 : 1;
       if(ka !== kb) return ka - kb;
       if(a.grab) return (a.t || 0) - (b.t || 0);
+      var da = a.name.indexOf("/") >= 0, db = b.name.indexOf("/") >= 0;     // the folder's own, then its subfolders'
+      if(da !== db) return da ? 1 : -1;
       return a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1;
     });
   }
@@ -367,7 +388,7 @@
     cur = (i + items.length) % items.length;
     var it = items[cur];
     ui.cur = it.name;
-    $("imgName").textContent = it.name.replace(/\.[^.]+$/, "");
+    $("imgName").textContent = labelOf(it.name);
     $("imgName").title = it.name;
     winView.load(it.url, ui.views[it.name]);
     saveUI();
@@ -458,7 +479,7 @@
     var box = $("imgFullChips"); box.innerHTML = "";
     items.forEach(function(it, k){
       var b = document.createElement("button");
-      b.className = "chip"; b.textContent = it.name.replace(/\.[^.]+$/, "");
+      b.className = "chip"; b.textContent = labelOf(it.name);
       b.addEventListener("click", function(){ fullShow(k); });
       box.appendChild(b);
     });
@@ -467,7 +488,8 @@
   function fullShow(i){
     fullCur = (i + items.length) % items.length;
     var it = items[fullCur];
-    $("imgFullName").textContent = it.name.replace(/\.[^.]+$/, "");
+    $("imgFullName").textContent = (sess.gallery ? sess.name + " \u00B7 " : "") + labelOf(it.name);
+    $("imgFullWindow").hidden = !!sess.gallery;
     $("imgFullRemove").hidden = !it.saved;
     $("imgFullPrev").hidden = $("imgFullNext").hidden = items.length < 2;
     Array.prototype.forEach.call($("imgFullChips").children, function(c, k){ c.classList.toggle("on", k === fullCur); });
@@ -481,6 +503,7 @@
     fullView.clear();
     if(fullWasPlaying && noResume !== true) H.video.play().catch(function(){});
     fullWasPlaying = false;
+    if(sess && sess.gallery) close();
   }
   function removeCurrentFull(){
     var it = items[fullCur]; if(!it || !it.saved) return;
@@ -504,7 +527,7 @@
     return true;
   }
 
-  root.BWImages = { init: init, open: open, close: close, addFiles: addFiles, toggleWindow: toggleWindow,
+  root.BWImages = { init: init, open: open, openGallery: openGallery, close: close, addFiles: addFiles, toggleWindow: toggleWindow,
                     openFull: function(){ openFull(cur >= 0 ? cur : 0); }, isFullOpen: isFullOpen, key: key,
                     grab: grab, ZoomView: ZoomView,
                     // the image in the floating window, if it's open: what "Match" compares the video with

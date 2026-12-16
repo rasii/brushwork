@@ -654,45 +654,74 @@ def analysis_complete(video):
 
 
 IMG_EXT = (".jpg", ".jpeg", ".png", ".webp", ".gif")
+VIDEO_EXT = (".mp4", ".mov", ".m4v", ".mkv")
 
 
-def images_for(video):
-    """The images in the video's folder (reference, finished painting, progress shots): the
-    ones named after this video first ("Session 1 ...jpg"), then the rest of the course's."""
-    d, s = os.path.dirname(video), stem(video).lower()
-    try:
-        names = [f for f in os.listdir(d) if f.lower().endswith(IMG_EXT) and os.path.isfile(os.path.join(d, f))]
-    except OSError:
-        return []
-    def mine(f):
-        return f.lower().startswith(s + " ") or os.path.splitext(f)[0].lower() == s
-    names.sort(key=lambda f: (not mine(f), f.lower()))
-    return [{"name": f, "session": mine(f)} for f in names]
+def walk(folder):
+    """A folder and everything under it, in order, leaving out the "brushwork" output folders."""
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = sorted((d for d in dirs if d.lower() != "brushwork"), key=str.lower)
+        yield root, sorted(files, key=str.lower)
 
 
-def cover_for(folder):
+def painting_of(video):
+    """The folder of the painting a video belongs to: the one directly inside the video folder,
+    however deep in it the video is."""
+    for top in load_config()["folders"]:
+        top = os.path.normpath(top)
+        if os.path.normcase(video).startswith(os.path.normcase(top) + os.sep):
+            parts = video[len(top) + 1:].split(os.sep)
+            return os.path.join(top, parts[0]) if len(parts) > 1 else top
+    return os.path.dirname(video)
+
+
+def is_top(folder):
+    return any(os.path.normcase(os.path.normpath(t)) == os.path.normcase(folder) for t in load_config()["folders"])
+
+
+def image_names(folder):
+    """The images in a painting's folder and its subfolders ("more photos"), as paths from it
+    with "/": the folder's own first."""
+    out = []
+    for root, files in walk(folder):
+        rel = os.path.relpath(root, folder).replace(os.sep, "/")
+        out += [f if rel == "." else rel + "/" + f for f in files if f.lower().endswith(IMG_EXT)]
+        if is_top(folder):       # videos right in the video folder: its subfolders are other paintings
+            break
+    return out
+
+
+def images_for(folder, video=None):
+    """A painting's images. With a video, the ones to have beside it: only those right in the
+    painting's folder (what's put in a subfolder is kept out of the way while watching), the
+    ones named after the video first ("Session 1 ...jpg"). Without one, all of them."""
+    s = stem(video).lower() if video else None
+    def mine(n):
+        f = n.rsplit("/", 1)[-1].lower()
+        return s is not None and (f.startswith(s + " ") or os.path.splitext(f)[0] == s)
+    names = [n for n in image_names(folder) if not video or "/" not in n]
+    return [{"name": n, "session": mine(n)} for n in sorted(names, key=lambda n: not mine(n))]
+
+
+def cover_for(folder, names=None):
     """The picture that stands for a folder's painting in the list: the finished painting if
-    one is named so, else the reference photo, else the first image."""
-    try:
-        with os.scandir(folder) as it:      # one look at the folder, not one per file
-            names = [e.name for e in it
-                     if e.name.lower().endswith(IMG_EXT) and not e.name.lower().endswith(".gif") and e.is_file()]
-    except OSError:
-        return None
-    def rank(f):
-        n = f.lower()
-        if re.search(r"final|fnl|finish", n) and "frame" not in n:
+    one is named so, else the reference photo, else the first image; from the folder itself
+    when it has any, else from its subfolders."""
+    names = [n for n in (image_names(folder) if names is None else names) if not n.lower().endswith(".gif")]
+    def rank(n):
+        f = n.rsplit("/", 1)[-1].lower()
+        if re.search(r"final|fnl|finish", f) and "frame" not in f:
             return 0
-        return 1 if "ref" in n else 2
-    names.sort(key=lambda f: (rank(f), f.lower()))
-    return os.path.join(folder, names[0]) if names else None
+        return 1 if "ref" in f else 2
+    names.sort(key=lambda n: ("/" in n, rank(n), n.lower()))
+    return os.path.join(folder, *names[0].split("/")) if names else None
 
 
 THUMBS = os.path.join(DATA, "thumbs")
 
 
-def thumb(src, side=720):
-    """A small JPEG of an image (long side `side`), made once and kept in helper/thumbs."""
+def thumb(src, side=720, quality=85):
+    """A smaller JPEG of an image (long side at most `side`), made once and kept in helper/thumbs."""
     st = os.stat(src)
     key = hashlib.sha1(f"{os.path.normcase(src)}|{st.st_mtime}|{st.st_size}|{side}".encode()).hexdigest()[:20]
     dst = os.path.join(THUMBS, key + ".jpg")
@@ -704,12 +733,13 @@ def thumb(src, side=720):
         k = side / max(img.shape[:2])
         if k < 1:
             img = cv2.resize(img, (round(img.shape[1] * k), round(img.shape[0] * k)), interpolation=cv2.INTER_AREA)
-        ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
         if not ok:
             return None
         os.makedirs(THUMBS, exist_ok=True)
-        buf.tofile(dst + ".tmp")
-        os.replace(dst + ".tmp", dst)
+        tmp = f"{dst}.{threading.get_ident()}.tmp"
+        buf.tofile(tmp)
+        os.replace(tmp, dst)
     return dst
 
 
@@ -722,9 +752,13 @@ def copy_images(video, log=print):
     import cv2
     sd = side_dir(video)
     os.makedirs(sd, exist_ok=True)
-    n = 0
-    for im in images_for(video):
-        src, dst = os.path.join(os.path.dirname(video), im["name"]), os.path.join(sd, im["name"])
+    n, seen, folder = 0, set(), painting_of(video)
+    for im in images_for(folder, video):
+        name = im["name"].rsplit("/", 1)[-1]          # all side by side, to pick together on the iPad
+        if name.lower() in seen:
+            continue
+        seen.add(name.lower())
+        src, dst = os.path.join(folder, *im["name"].split("/")), os.path.join(sd, name)
         if os.path.exists(dst) and os.path.getmtime(dst) >= os.path.getmtime(src):
             continue
         img = cv2.imdecode(np.fromfile(src, dtype=np.uint8), cv2.IMREAD_COLOR)   # applies EXIF rotation
@@ -866,6 +900,25 @@ class Positions:
             os.replace(tmp, POSITIONS)
             return self.data[key]
 
+    def adopt(self, videos):
+        """A video's id comes from where it is, so moving its folder leaves its saved place
+        pointing at nothing. Give such places to the video with the same name and length."""
+        ids = {v["id"] for v in videos}
+        with self.lock:
+            lost = [(k, e) for k, e in self.data.items() if e.get("id") and e["id"] not in ids]
+            if not lost:
+                return
+            taken, changed = {e.get("id") for e in self.data.values()}, False
+            for key, e in lost:
+                name = key.rsplit("|", 1)[0]
+                same = [v for v in videos if v["id"] not in taken and stem(v["name"]).lower() == name]
+                fits = [v for v in same if v["dur"] and e.get("dur") and abs(v["dur"] - e["dur"]) < 5] or \
+                       [v for v in same if not v["dur"] or not e.get("dur")]
+                if len(fits) == 1:
+                    e["id"] = fits[0]["id"]; taken.add(e["id"]); changed = True
+            if changed:
+                write_json(POSITIONS, self.data)
+
     def by_id(self):
         """The newest saved place for each library video."""
         out = {}
@@ -892,6 +945,7 @@ def vid_id(path):
 class Library:
     def __init__(self):
         self.paths = {}
+        self.folders = {}            # the paintings' folders, by id
         self.jobs = {}
         self.lock = threading.Lock()
         self.queue = []
@@ -900,25 +954,53 @@ class Library:
         threading.Thread(target=self._auto, daemon=True).start()
 
     def scan(self):
+        """Every folder directly inside the video folders is a painting, with its videos and its
+        images (either may be missing; a folder with neither isn't listed)."""
         cfg = load_config()
-        items = []
-        for folder in cfg["folders"]:
-            for root, dirs, files in os.walk(folder):
-                dirs[:] = [d for d in dirs if d.lower() not in ("brushwork",)]
-                for f in sorted(files):
-                    if f.lower().endswith((".mp4", ".mov", ".m4v", ".mkv")):
-                        p = os.path.join(root, f)
-                        i = vid_id(p)
-                        self.paths[i] = p
-                        items.append(self.status(i))
-        last, covers = POS.by_id(), {}
+        items, paintings = [], []
+        for top in cfg["folders"]:
+            top = os.path.normpath(top)
+            try:
+                with os.scandir(top) as it:
+                    subs = sorted((e.path for e in it if e.is_dir() and e.name.lower() != "brushwork"), key=str.lower)
+            except OSError:
+                continue
+            for folder in [top] + subs:
+                vids, names = [], []
+                for root, files in walk(folder):
+                    rel = os.path.relpath(root, folder).replace(os.sep, "/")
+                    for f in files:
+                        if f.lower().endswith(VIDEO_EXT):
+                            vids.append(os.path.join(root, f))
+                        elif f.lower().endswith(IMG_EXT):
+                            names.append(f if rel == "." else rel + "/" + f)
+                    if folder == top:
+                        break
+                if not vids and (not names or folder == top):
+                    continue
+                fi = vid_id(folder)
+                self.folders[fi] = folder
+                cover = cover_for(folder, names) is not None       # whether /thumb has a picture for it
+                paintings.append({"id": fi, "folder": folder, "name": os.path.basename(folder),
+                                  "images": len(names), "videos": len(vids), "cover": cover})
+                for p in vids:
+                    i = vid_id(p)
+                    self.paths[i] = p
+                    items.append(dict(self.status(i), folder=folder, cover=cover))
+        POS.adopt(items)
+        last = POS.by_id()
         for v in items:
             v["last"] = last.get(v["id"])     # where you were and when, from any device
-            d = v["folder"]
-            if d not in covers:
-                covers[d] = bool(cover_for(d))
-            v["cover"] = covers[d]            # whether /thumb has a picture for its folder
-        return {"folders": cfg["folders"], "videos": items}
+        return {"folders": cfg["folders"], "paintings": paintings, "videos": items}
+
+    def place(self, i):
+        """(painting's folder, video) for the id of a video, or (folder, None) for a painting's."""
+        if i not in self.paths and i not in self.folders:
+            self.scan()
+        if i in self.folders:
+            return (self.folders[i], None) if os.path.isdir(self.folders[i]) else (None, None)
+        p = self.path(i)
+        return (painting_of(p), p) if p else (None, None)
 
     def status(self, i):
         p = self.paths[i]
@@ -1125,32 +1207,34 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(LIB.scan())
             if u.path == "/api/position":
                 return self.send_json(POS.get(q.get("key", [""])[0]) or {})
-            if u.path in ("/api/status", "/api/analysis", "/api/marks", "/video", "/api/images", "/image", "/thumb"):
+            if u.path in ("/api/images", "/image", "/thumb"):          # of a video's painting, or a painting
+                folder, p = LIB.place(q.get("id", [""])[0])
+                if not folder:
+                    return self.send_json({"error": "unknown video"}, 404)
+                if u.path == "/api/images":
+                    return self.send_json(images_for(folder, p))
+                if u.path == "/thumb":      # the picture for the painting, small
+                    c = cover_for(folder)
+                    t = thumb(c) if c else None
+                    if not t:
+                        return self.send_json({"error": "no picture"}, 404)
+                    return self.send_file(t, "image/jpeg")
+                n = q.get("n", [""])[0]
+                if n not in image_names(folder):
+                    return self.send_json({"error": "no such image"}, 404)
+                f = os.path.join(folder, *n.split("/"))
+                if q.get("s") and not n.lower().endswith(".gif"):     # at most IPAD_IMG_MAX px, for a tablet
+                    f = thumb(f, IPAD_IMG_MAX, 90) or f
+                return self.send_file(f, MIME.get(os.path.splitext(f)[1].lower(), "application/octet-stream"))
+            if u.path in ("/api/status", "/api/analysis", "/api/marks", "/video"):
                 i = q.get("id", [""])[0]
                 p = LIB.path(i)
                 if not p:
                     return self.send_json({"error": "unknown video"}, 404)
                 if u.path == "/api/status":
                     return self.send_json(LIB.status(i))
-                if u.path == "/api/images":
-                    return self.send_json(images_for(p))
                 if u.path == "/api/marks":
                     return self.send_json({"marks": read_marks(p)})
-                if u.path == "/thumb":      # the picture for this video's folder, small
-                    c = cover_for(os.path.dirname(p))
-                    t = thumb(c) if c else None
-                    if not t:
-                        return self.send_json({"error": "no picture"}, 404)
-                    return self.send_file(t, "image/jpeg")
-                if u.path == "/image":
-                    n = q.get("n", [""])[0]
-                    if n not in [im["name"] for im in images_for(p)]:
-                        return self.send_json({"error": "no such image"}, 404)
-                    f = os.path.join(os.path.dirname(p), n)
-                    small = os.path.join(side_dir(p), n)      # the copy of at most IPAD_IMG_MAX px
-                    if q.get("s") and os.path.isfile(small):
-                        f = small
-                    return self.send_file(f, MIME.get(os.path.splitext(f)[1].lower(), "application/octet-stream"))
                 if u.path == "/api/analysis":
                     a = analysis_path(p)
                     if not os.path.exists(a):
@@ -1273,9 +1357,11 @@ def main():
         return serve(open_browser="--open" in args)
     if args[0] in ("process", "analyze", "prep") and len(args) > 1:
         target = inside_path(args[1])
+        if not os.path.exists(target):
+            print(f"Can't find {args[1]}" + (" inside the video folder the container was given" if IN_DOCKER else ""))
+            return
         vids = [target] if os.path.isfile(target) else [
-            os.path.join(r, f) for r, d, fs in os.walk(target) if "brushwork" not in r.lower()
-            for f in sorted(fs) if f.lower().endswith((".mp4", ".mov", ".m4v", ".mkv"))]
+            os.path.join(r, f) for r, fs in walk(target) for f in fs if f.lower().endswith(VIDEO_EXT)]
         def one(v):
             t0 = time.time()
             try:

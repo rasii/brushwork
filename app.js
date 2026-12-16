@@ -158,6 +158,11 @@
     renderLibrary();
   }
 
+  // the top bar stays put; the wheel over it scrolls the list too
+  document.querySelector("header").addEventListener("wheel", function(e){
+    if(!e.ctrlKey) $("library").scrollTop += e.deltaY * (e.deltaMode === 1 ? 33 : 1);
+  }, { passive: true });
+
   function renderLibrary(){
     $("version").textContent = self.APP_VERSION;
     $("helperPill").hidden = state.helper === null;
@@ -179,20 +184,26 @@
         }
         renderContinue(lib.videos);
         // one card per painting (folder): its picture, then its sessions
-        var card = null, lastFolder = null;
-        lib.videos.forEach(function(v){
-          if(v.folder !== lastFolder){
-            lastFolder = v.folder;
-            card = document.createElement("div"); card.className = "card";
-            if(v.cover){
-              var im = document.createElement("img"); im.className = "card-img"; im.alt = ""; im.loading = "lazy";
-              im.src = helperURL("/thumb?id=" + v.id);
-              im.onerror = function(){ this.remove(); };
-              card.appendChild(im);
-            }
-            var h = document.createElement("h3"); h.textContent = folderName(v); card.appendChild(h);
-            box.appendChild(card);
+        var cards = {};
+        lib.paintings.forEach(function(p){
+          var card = cards[p.folder] = document.createElement("div"); card.className = "card";
+          if(p.cover){
+            var im = document.createElement("img"); im.className = "card-img"; im.alt = ""; im.loading = "lazy";
+            im.src = helperURL("/thumb?id=" + p.id);
+            im.onerror = function(){ this.remove(); };
+            card.appendChild(im);
           }
+          var h = document.createElement("h3"); h.textContent = p.name; card.appendChild(h);
+          box.appendChild(card);
+          if(p.videos) return;
+          // only pictures so far: the card opens them
+          var row = document.createElement("div"); row.className = "srow";
+          row.innerHTML = '<span class="name"></span><span class="meta">No videos yet</span>';
+          row.querySelector(".name").textContent = p.images + (p.images === 1 ? " picture" : " pictures");
+          card.appendChild(row); card.classList.add("pics");
+          card.addEventListener("click", function(){ BWImages.openGallery(p.id, p.name); });
+        });
+        lib.videos.forEach(function(v){
           var row = document.createElement("div"); row.className = "srow"; row.title = v.name;
           row.innerHTML = '<span class="name"></span><span class="meta"></span><i class="prog"></i>';
           row.querySelector(".name").textContent = niceName(v.name, folderName(v));
@@ -200,7 +211,7 @@
           row.querySelector(".meta").textContent = st.text; row.querySelector(".meta").classList.toggle("run", !!st.run);
           row.querySelector(".prog").style.width = Math.round(st.frac * 100) + "%";
           row.addEventListener("click", function(){ openHelperVideo(v); });
-          card.appendChild(row);
+          cards[v.folder].appendChild(row);
         });
       }
       // keep refreshing while anything is being processed
@@ -1527,8 +1538,9 @@
   $("backBtn").addEventListener("click", showLibrary);
 
   document.addEventListener("keydown", function(e){
-    if($("player").hidden || e.target.tagName === "INPUT") return;
-    if(BWImages.key(e)) return;
+    if(e.target.tagName === "INPUT") return;
+    if(BWImages.key(e)) return;       // (the pictures can be open from the list too)
+    if($("player").hidden) return;
     if(e.key === "Escape" && document.querySelector(".menu:not([hidden])")){ closeMenus(); return; }
     if(match){ if(e.key === "Escape"){ endMatch(); $("pictureModal").classList.add("show"); } return; }
     if(document.querySelector(".modal.show")){ if(e.key === "Escape") document.querySelector(".modal.show").classList.remove("show"); return; }
